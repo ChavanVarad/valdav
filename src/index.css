@@ -94,66 +94,18 @@ body {
   padding-top: env(safe-area-inset-top);
 }
 
-/* Expanded invisible hit area for small visual controls (checkboxes, swatches) */
-.hit {
-  position: relative;
-}
-.hit::after {
-  content: "";
-  position: absolute;
-  inset: -10px;
-}
-
-/* ==========================================
-   Touch devices (Android, touchscreens)
-   Unlayered on purpose: wins over Tailwind utilities.
-   ========================================== */
-@media (pointer: coarse) {
-  html {
-    font-size: 17px;
+/* Phone: no 300ms tap delay, no grey tap flash, 16px inputs so the webview never zooms */
+@media (max-width: 767px) {
+  * {
+    -webkit-tap-highlight-color: transparent;
   }
-
-  /* No unreadably tiny text */
-  .text-\[9px\],
-  .text-\[10px\],
-  .text-\[11px\] {
-    font-size: 0.75rem;
+  button {
+    touch-action: manipulation;
   }
-  .text-xs {
-    font-size: 0.85rem;
-    line-height: 1.4;
-  }
-
-  /* >= 44px tap targets for every button, select and input */
-  :where(button):not(.hit) {
-    min-height: 44px;
-    min-width: 44px;
-  }
-  :where(select),
-  :where(input):not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]) {
-    min-height: 44px;
-  }
-  input[type="checkbox"] {
-    width: 1.4rem;
-    height: 1.4rem;
-  }
-  label:has(> input[type="checkbox"]) {
-    min-height: 44px;
-  }
-  input[type="range"] {
-    min-height: 32px;
-  }
-
-  /* Live-preview editor checklist boxes */
-  .valdav-cm .cm-lp-checkbox {
-    width: 1.4rem;
-    height: 1.4rem;
-    margin-right: 0.6rem;
-    vertical-align: -5px;
-  }
-  .valdav-cm .cm-lp-checkbox:checked::after {
-    width: 0.7rem;
-    height: 0.4rem;
+  input,
+  select,
+  textarea {
+    font-size: 16px;
   }
 }
 
@@ -344,4 +296,11 @@ body {
   border-top: 1px solid var(--border-strong);
   margin: 0.75rem 0;
   height: 1px;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }

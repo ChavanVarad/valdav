@@ -202,11 +202,11 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 backdrop-blur-[2px] sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/50 sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-surface shadow-2xl sm:max-w-2xl sm:rounded-2xl"
+        className="flex h-[100dvh] w-full flex-col overflow-hidden pt-safe sm:h-auto sm:max-h-[90vh] sm:rounded-2xl border border-border bg-surface shadow-2xl sm:max-w-2xl sm:rounded-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -222,7 +222,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-ink-muted hover:bg-surface-hover hover:text-ink"
+            className="rounded-lg p-3 sm:p-1.5 text-ink-muted hover:bg-surface-hover hover:text-ink"
           >
             <X className="h-4 w-4" />
           </button>
@@ -306,7 +306,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                               ? "Default calendar for new items"
                               : "Set as default calendar"
                           }
-                          className={`rounded-lg p-1.5 transition ${
+                          className={`rounded-lg p-3 sm:p-1.5 transition ${
                             isDefault
                               ? "text-journal"
                               : "text-ink-faint hover:bg-surface-hover hover:text-ink"
@@ -323,7 +323,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                           onClick={() => handleSyncOne(cal.id)}
                           disabled={isSyncing}
                           title="Sync now"
-                          className="rounded-lg p-1.5 text-ink-muted hover:bg-surface-hover hover:text-ink disabled:opacity-50"
+                          className="rounded-lg p-3 sm:p-1.5 text-ink-muted hover:bg-surface-hover hover:text-ink disabled:opacity-50"
                         >
                           <RefreshCw
                             className={`h-3.5 w-3.5 ${isSyncing ? "animate-spin" : ""}`}
@@ -334,7 +334,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                         type="button"
                         onClick={() => toggleCalendarEnabled(cal.id)}
                         title={cal.enabled ? "Hide calendar" : "Show calendar"}
-                        className="rounded-lg p-1.5 text-ink-muted hover:bg-surface-hover hover:text-ink"
+                        className="rounded-lg p-3 sm:p-1.5 text-ink-muted hover:bg-surface-hover hover:text-ink"
                       >
                         {cal.enabled ? (
                           <Eye className="h-3.5 w-3.5" />
@@ -347,7 +347,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                           type="button"
                           onClick={() => deleteCalendar(cal.id)}
                           title="Remove calendar"
-                          className="rounded-lg p-1.5 text-ink-muted hover:bg-danger-soft hover:text-danger"
+                          className="rounded-lg p-3 sm:p-1.5 text-ink-muted hover:bg-danger-soft hover:text-danger"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -365,7 +365,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
               <button
                 type="button"
                 onClick={() => setTab("nextcloud")}
-                className={`flex items-center justify-center gap-1.5 rounded-lg py-2 transition ${
+                className={`flex items-center justify-center gap-1.5 rounded-lg py-3 text-sm transition sm:py-2 sm:text-xs ${
                   tab === "nextcloud"
                     ? "bg-surface text-ink shadow-xs"
                     : "text-ink-muted hover:text-ink"
@@ -377,7 +377,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
               <button
                 type="button"
                 onClick={() => setTab("gcal")}
-                className={`flex items-center justify-center gap-1.5 rounded-lg py-2 transition ${
+                className={`flex items-center justify-center gap-1.5 rounded-lg py-3 text-sm transition sm:py-2 sm:text-xs ${
                   tab === "gcal"
                     ? "bg-surface text-ink shadow-xs"
                     : "text-ink-muted hover:text-ink"
@@ -389,7 +389,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
               <button
                 type="button"
                 onClick={() => setTab("ics")}
-                className={`flex items-center justify-center gap-1.5 rounded-lg py-2 transition ${
+                className={`flex items-center justify-center gap-1.5 rounded-lg py-3 text-sm transition sm:py-2 sm:text-xs ${
                   tab === "ics"
                     ? "bg-surface text-ink shadow-xs"
                     : "text-ink-muted hover:text-ink"
@@ -416,7 +416,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
 
                   <form onSubmit={handleDiscoverNextcloud} className="space-y-3">
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-ink-muted">
+                      <label className="mb-1.5 block text-sm font-medium sm:text-xs text-ink-muted">
                         Nextcloud / CalDAV URL
                       </label>
                       <input
@@ -430,7 +430,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                     </div>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div>
-                        <label className="mb-1 block text-xs font-medium text-ink-muted">
+                        <label className="mb-1.5 block text-sm font-medium sm:text-xs text-ink-muted">
                           Username
                         </label>
                         <input
@@ -440,11 +440,11 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                           value={ncUsername}
                           onChange={(e) => setNcUsername(e.target.value)}
                           placeholder="alice"
-                          className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none"
+                          className="w-full rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none"
                         />
                       </div>
                       <div>
-                        <label className="mb-1 block text-xs font-medium text-ink-muted">
+                        <label className="mb-1.5 block text-sm font-medium sm:text-xs text-ink-muted">
                           App Password
                         </label>
                         <input
@@ -454,7 +454,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                           value={ncPassword}
                           onChange={(e) => setNcPassword(e.target.value)}
                           placeholder="xxxxx-xxxxx-xxxxx-xxxxx-xxxxx"
-                          className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none"
+                          className="w-full rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none"
                         />
                       </div>
                     </div>
@@ -462,7 +462,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                     <button
                       type="submit"
                       disabled={discovering}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0082c9] px-4 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-90 disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#0082c9] px-5 py-3 text-base font-semibold sm:px-4 sm:py-2 sm:text-xs text-white shadow-sm hover:opacity-90 disabled:opacity-50"
                     >
                       <Search
                         className={`h-3.5 w-3.5 ${discovering ? "animate-pulse" : ""}`}
@@ -544,7 +544,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <div className="sm:col-span-2">
-                      <label className="mb-1 block text-xs font-medium text-ink-muted">
+                      <label className="mb-1.5 block text-sm font-medium sm:text-xs text-ink-muted">
                         Calendar Name
                       </label>
                       <input
@@ -553,11 +553,11 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                         value={name}
                         onChange={(e) => setName(e.target.value)}
                         placeholder="Google Calendar"
-                        className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
+                        className="w-full rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink focus:border-accent focus:outline-none"
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-ink-muted">
+                      <label className="mb-1.5 block text-sm font-medium sm:text-xs text-ink-muted">
                         Color
                       </label>
                       <div className="flex flex-wrap items-center gap-1.5 pt-1.5">
@@ -566,7 +566,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                             key={sw}
                             type="button"
                             onClick={() => setColor(sw)}
-                            className={`hit h-7 w-7 rounded-full transition ${
+                            className={`h-7 w-7 rounded-full transition ${
                               color === sw
                                 ? "ring-2 ring-ink ring-offset-2 ring-offset-surface"
                                 : ""
@@ -596,7 +596,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                   <button
                     type="submit"
                     disabled={addingFeed || !feedUrl.trim()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-90 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-5 py-3 text-base font-semibold sm:px-4 sm:py-2 sm:text-xs text-white shadow-sm hover:opacity-90 disabled:opacity-50"
                   >
                     <RefreshCw
                       className={`h-3.5 w-3.5 ${addingFeed ? "animate-spin" : ""}`}
@@ -628,7 +628,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-2 text-xs font-medium text-ink hover:bg-surface-hover"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-4 py-3 text-base font-medium sm:px-3 sm:py-2 sm:text-xs text-ink hover:bg-surface-hover"
                     >
                       <Upload className="h-3.5 w-3.5" />
                       Import .ics
@@ -636,7 +636,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                     <button
                       type="button"
                       onClick={handleExport}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-2 text-xs font-medium text-ink hover:bg-surface-hover"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-4 py-3 text-base font-medium sm:px-3 sm:py-2 sm:text-xs text-ink hover:bg-surface-hover"
                     >
                       <Download className="h-3.5 w-3.5" />
                       Export .ics

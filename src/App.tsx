@@ -17,6 +17,12 @@ import { TasksView } from "./views/TasksView";
 import { NotesView } from "./views/NotesView";
 import { ItemModal } from "./components/ItemModal";
 import { CalendarsModal } from "./components/CalendarsModal";
+import { useIsMobile, useKeyboardOpen } from "./mobile/hooks";
+import { BottomNav, Sheet, SheetItem } from "./mobile/ui";
+import { MobileAgenda } from "./mobile/MobileAgenda";
+import { MobileCalendar } from "./mobile/MobileCalendar";
+import { MobileTasks } from "./mobile/MobileTasks";
+import { MobileNotes } from "./mobile/MobileNotes";
 
 function AppShell() {
   const { loading, calendars, syncAllFeeds } = useValdav();
@@ -35,6 +41,9 @@ function AppShell() {
   const [itemModalDateKey, setItemModalDateKey] = useState<string>(() => todayKey());
   const [editingItem, setEditingItem] = useState<CalItem | null>(null);
   const [calendarsModalOpen, setCalendarsModalOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const isMobile = useIsMobile();
+  const keyboardOpen = useKeyboardOpen();
 
   // Theme
   const [dark, setDark] = useState<boolean>(() => {
@@ -189,6 +198,76 @@ function AppShell() {
   const feedCount = calendars.filter(
     (c) => c.source_type === "ics_feed" || c.source_type === "caldav"
   ).length;
+
+  if (isMobile) {
+    const hideNav = keyboardOpen && activeTab === "notes";
+    return (
+      <div className="pt-safe flex h-full w-full flex-col overflow-hidden bg-bg text-ink">
+        <main className="min-h-0 flex-1 overflow-hidden">
+          {loading ? (
+            <div className="flex h-full items-center justify-center text-base text-ink-faint">
+              Loading…
+            </div>
+          ) : activeTab === "agenda" ? (
+            <MobileAgenda
+              onCreateItem={handleCreateItem}
+              onEditItem={handleEditItem}
+              onOpenJournal={handleOpenJournal}
+              onOpenSettings={() => setSettingsOpen(true)}
+            />
+          ) : activeTab === "calendar" ? (
+            <MobileCalendar
+              onCreateItem={handleCreateItem}
+              onEditItem={handleEditItem}
+              onOpenJournal={handleOpenJournal}
+            />
+          ) : activeTab === "tasks" ? (
+            <MobileTasks onEditItem={handleEditItem} />
+          ) : (
+            <MobileNotes
+              activeDateKey={notesDateKey}
+              activeJournalUid={notesJournalUid}
+              onSelectJournal={(dk, uid) => {
+                setNotesDateKey(dk);
+                setNotesJournalUid(uid);
+              }}
+            />
+          )}
+        </main>
+        {!hideNav && <BottomNav active={activeTab} onSelect={handleSelectTab} />}
+
+        <Sheet open={settingsOpen} onClose={() => setSettingsOpen(false)} title="Settings">
+          <SheetItem
+            icon={<Globe className="h-5 w-5 text-accent" />}
+            label="Calendars & sync"
+            hint="Nextcloud, Google Calendar, import / export"
+            onClick={() => {
+              setSettingsOpen(false);
+              setCalendarsModalOpen(true);
+            }}
+          />
+          <SheetItem
+            icon={dark ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
+            label={dark ? "Light mode" : "Dark mode"}
+            onClick={() => setDark((d) => !d)}
+          />
+        </Sheet>
+
+        <ItemModal
+          open={itemModalOpen}
+          initialKind={itemModalKind}
+          initialDateKey={itemModalDateKey}
+          editItem={editingItem}
+          onClose={() => setItemModalOpen(false)}
+          onOpenInNotes={handleOpenJournal}
+        />
+        <CalendarsModal
+          open={calendarsModalOpen}
+          onClose={() => setCalendarsModalOpen(false)}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="pt-safe flex h-full w-full overflow-hidden bg-bg text-ink">

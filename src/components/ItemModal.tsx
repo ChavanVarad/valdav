@@ -238,11 +238,11 @@ export function ItemModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 backdrop-blur-[2px] sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/50 sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[90vh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-surface shadow-2xl sm:max-w-lg sm:rounded-2xl"
+        className="flex h-[100dvh] w-full flex-col overflow-hidden pt-safe sm:h-auto sm:max-h-[90vh] sm:rounded-2xl border border-border bg-surface shadow-2xl sm:max-w-lg sm:rounded-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -267,7 +267,7 @@ export function ItemModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-ink-muted hover:bg-surface-hover hover:text-ink"
+            className="rounded-lg p-3 sm:p-1.5 text-ink-muted hover:bg-surface-hover hover:text-ink"
             aria-label="Close"
           >
             <X className="h-4 w-4" />
@@ -292,7 +292,7 @@ export function ItemModal({
                   setCalendarId(resolveTargetCalendarId(k));
                   if (k === "VTODO" && !dueDate) setDueDate(startDate);
                 }}
-                className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-medium transition ${
+                className={`flex items-center justify-center gap-1.5 rounded-lg py-3 text-sm font-medium transition sm:py-2 sm:text-xs ${
                   kind === k
                     ? `${activeCls} shadow-sm`
                     : "text-ink-muted hover:bg-surface-hover hover:text-ink"
@@ -314,7 +314,7 @@ export function ItemModal({
           )}
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-ink-muted">
+            <label className="mb-1.5 block text-sm font-medium sm:text-xs text-ink-muted">
               Title
             </label>
             <input
@@ -331,7 +331,7 @@ export function ItemModal({
                     ? "What needs to be done?"
                     : "Note or journal title..."
               }
-              className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none disabled:opacity-70"
+              className="w-full rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none disabled:opacity-70"
             />
           </div>
 
@@ -343,13 +343,13 @@ export function ItemModal({
                   c.supported_components.includes(kind))
             ).length > 1 && (
               <div>
-                <label className="mb-1 block text-xs font-medium text-ink-muted">
+                <label className="mb-1.5 block text-sm font-medium sm:text-xs text-ink-muted">
                   Calendar
                 </label>
                 <select
                   value={calendarId}
                   onChange={(e) => setCalendarId(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
+                  className="w-full rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink focus:border-accent focus:outline-none"
                 >
                   {calendars
                     .filter(
@@ -383,7 +383,7 @@ export function ItemModal({
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-ink-muted">
+                  <label className="mb-1.5 block text-sm font-medium sm:text-xs text-ink-muted">
                     Starts
                   </label>
                   {allDay ? (
@@ -395,7 +395,7 @@ export function ItemModal({
                         setStartDate(e.target.value);
                         if (endDate < e.target.value) setEndDate(e.target.value);
                       }}
-                      className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
+                      className="w-full rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink focus:border-accent focus:outline-none"
                     />
                   ) : (
                     <input
@@ -403,12 +403,12 @@ export function ItemModal({
                       disabled={isReadOnly}
                       value={startDateTime}
                       onChange={(e) => setStartDateTime(e.target.value)}
-                      className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
+                      className="w-full rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink focus:border-accent focus:outline-none"
                     />
                   )}
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-ink-muted">
+                  <label className="mb-1.5 block text-sm font-medium sm:text-xs text-ink-muted">
                     Ends
                   </label>
                   {allDay ? (
@@ -417,7 +417,7 @@ export function ItemModal({
                       disabled={isReadOnly}
                       value={endDate}
                       onChange={(e) => setEndDate(e.target.value)}
-                      className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
+                      className="w-full rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink focus:border-accent focus:outline-none"
                     />
                   ) : (
                     <input
@@ -425,7 +425,7 @@ export function ItemModal({
                       disabled={isReadOnly}
                       value={endDateTime}
                       onChange={(e) => setEndDateTime(e.target.value)}
-                      className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
+                      className="w-full rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink focus:border-accent focus:outline-none"
                     />
                   )}
                 </div>
@@ -441,7 +441,7 @@ export function ItemModal({
                   value={location}
                   onChange={(e) => setLocation(e.target.value)}
                   placeholder="Room, address, or meeting link"
-                  className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none"
+                  className="w-full rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none"
                 />
               </div>
 
@@ -457,7 +457,7 @@ export function ItemModal({
                   onChange={(e) => {
                     if (e.target.value !== "__custom__") setRrule(e.target.value);
                   }}
-                  className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
+                  className="w-full rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink focus:border-accent focus:outline-none"
                 >
                   {RRULE_PRESETS.map((p) => (
                     <option key={p.label} value={p.value}>
@@ -477,7 +477,7 @@ export function ItemModal({
             <>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-ink-muted">
+                  <label className="mb-1.5 block text-sm font-medium sm:text-xs text-ink-muted">
                     Due date
                   </label>
                   <input
@@ -485,18 +485,18 @@ export function ItemModal({
                     disabled={isReadOnly}
                     value={dueDate}
                     onChange={(e) => setDueDate(e.target.value)}
-                    className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
+                    className="w-full rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink focus:border-accent focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-ink-muted">
+                  <label className="mb-1.5 block text-sm font-medium sm:text-xs text-ink-muted">
                     Priority
                   </label>
                   <select
                     disabled={isReadOnly}
                     value={priority}
                     onChange={(e) => setPriority(Number(e.target.value))}
-                    className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
+                    className="w-full rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink focus:border-accent focus:outline-none"
                   >
                     <option value={0}>None</option>
                     <option value={1}>High (1)</option>
@@ -508,7 +508,7 @@ export function ItemModal({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-ink-muted">
+                  <label className="mb-1.5 block text-sm font-medium sm:text-xs text-ink-muted">
                     Status
                   </label>
                   <select
@@ -519,7 +519,7 @@ export function ItemModal({
                       if (e.target.value === "COMPLETED") setPercentComplete(100);
                       if (e.target.value === "NEEDS-ACTION") setPercentComplete(0);
                     }}
-                    className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none"
+                    className="w-full rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink focus:border-accent focus:outline-none"
                   >
                     <option value="NEEDS-ACTION">Needs Action</option>
                     <option value="IN-PROCESS">In Process</option>
@@ -528,7 +528,7 @@ export function ItemModal({
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-ink-muted">
+                  <label className="mb-1.5 block text-sm font-medium sm:text-xs text-ink-muted">
                     Progress ({percentComplete}%)
                   </label>
                   <input
@@ -549,7 +549,7 @@ export function ItemModal({
           {/* VJOURNAL fields */}
           {kind === "VJOURNAL" && (
             <div>
-              <label className="mb-1 block text-xs font-medium text-ink-muted">
+              <label className="mb-1.5 block text-sm font-medium sm:text-xs text-ink-muted">
                 Journal Date
               </label>
               <input
@@ -557,7 +557,7 @@ export function ItemModal({
                 disabled={isReadOnly || Boolean(editItem?.is_daily_default)}
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
-                className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none disabled:opacity-60"
+                className="w-full rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink focus:border-accent focus:outline-none disabled:opacity-60"
               />
               {!isEditing && (
                 <p className="mt-1 text-[11px] text-ink-faint">
@@ -569,7 +569,7 @@ export function ItemModal({
 
           {/* Categories */}
           <div>
-            <label className="mb-1 block text-xs font-medium text-ink-muted">
+            <label className="mb-1.5 block text-sm font-medium sm:text-xs text-ink-muted">
               Tags / Categories (comma-separated)
             </label>
             <input
@@ -578,13 +578,13 @@ export function ItemModal({
               value={categoriesText}
               onChange={(e) => setCategoriesText(e.target.value)}
               placeholder="work, personal, errands"
-              className="w-full rounded-lg border border-border bg-bg px-3 py-2 text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none"
+              className="w-full rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none"
             />
           </div>
 
           {/* Description */}
           <div>
-            <label className="mb-1 block text-xs font-medium text-ink-muted">
+            <label className="mb-1.5 block text-sm font-medium sm:text-xs text-ink-muted">
               {kind === "VJOURNAL" ? "Markdown Content" : "Notes / Description"}
             </label>
             <textarea
@@ -597,18 +597,18 @@ export function ItemModal({
                   ? "Write in Markdown..."
                   : "Optional details..."
               }
-              className="w-full resize-y rounded-lg border border-border bg-bg px-3 py-2 text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none"
+              className="w-full resize-y rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none"
             />
           </div>
 
           {/* Footer actions */}
-          <div className="flex items-center justify-between gap-2 border-t border-border pt-4">
+          <div className="sticky bottom-0 z-10 -mx-5 -mb-5 flex items-center justify-between gap-2 border-t border-border bg-surface px-5 py-3 pb-[max(env(safe-area-inset-bottom),0.75rem)]">
             <div className="flex items-center gap-2">
               {isEditing && !isReadOnly && (
                 <button
                   type="button"
                   onClick={handleDelete}
-                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-danger hover:bg-danger-soft"
+                  className="inline-flex items-center gap-1.5 rounded-lg px-4 py-3 text-base font-medium sm:px-3 sm:py-2 sm:text-xs text-danger hover:bg-danger-soft"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   Delete
@@ -621,7 +621,7 @@ export function ItemModal({
                     onClose();
                     onOpenInNotes(editItem);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-journal hover:bg-journal-soft"
+                  className="inline-flex items-center gap-1.5 rounded-lg px-4 py-3 text-base font-medium sm:px-3 sm:py-2 sm:text-xs text-journal hover:bg-journal-soft"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
                   Open in Notes
@@ -633,7 +633,7 @@ export function ItemModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="rounded-lg border border-border px-3.5 py-2 text-xs font-medium text-ink-muted hover:bg-surface-hover hover:text-ink"
+                className="rounded-lg border border-border px-4 py-3 text-base font-medium sm:px-3.5 sm:py-2 sm:text-xs text-ink-muted hover:bg-surface-hover hover:text-ink"
               >
                 {isReadOnly ? "Close" : "Cancel"}
               </button>
@@ -641,7 +641,7 @@ export function ItemModal({
                 <button
                   type="submit"
                   disabled={saving}
-                  className="rounded-lg bg-accent px-4 py-2 text-xs font-semibold text-white shadow-sm hover:opacity-90 disabled:opacity-50"
+                  className="rounded-lg bg-accent px-5 py-3 text-base font-semibold sm:px-4 sm:py-2 sm:text-xs text-white shadow-sm hover:opacity-90 disabled:opacity-50"
                 >
                   {saving ? "Saving..." : isEditing ? "Save Changes" : "Create"}
                 </button>
