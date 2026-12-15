@@ -3,7 +3,7 @@ import { BookOpen, ChevronLeft, ChevronRight, RefreshCw, Settings } from "lucide
 import type { CalItem, ComponentKind } from "../types";
 import {
   addDays,
-  expandEventOccurrences,
+  expandAllEvents,
   extractDateKey,
   formatDayHeader,
   formatHumanDate,
@@ -63,10 +63,11 @@ export function MobileAgenda({
 
   const events = useMemo(
     () =>
-      items
-        .filter((i) => i.kind === "VEVENT" && (calMap.get(i.calendar_id)?.enabled ?? true))
-        .flatMap((i) => expandEventOccurrences(i, dateKey, dateKey))
-        .sort((a, b) =>
+      expandAllEvents(
+        items.filter((i) => i.kind === "VEVENT" && (calMap.get(i.calendar_id)?.enabled ?? true)),
+        dateKey,
+        dateKey
+      ).sort((a, b) =>
           a.allDay !== b.allDay
             ? a.allDay
               ? -1

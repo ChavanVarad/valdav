@@ -49,6 +49,10 @@ pub struct CalItem {
     pub completed_at: Option<String>,
     pub categories: Vec<String>,
     pub rrule: Option<String>,
+    #[serde(default)]
+    pub recurrence_id: Option<String>,
+    #[serde(default)]
+    pub exdates: Vec<String>,
     pub is_daily_default: bool,
     pub journal_date: Option<String>,
     pub raw_ical: Option<String>,

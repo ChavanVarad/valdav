@@ -64,6 +64,10 @@ export interface CalItem {
   completed_at: string | null;
   categories: string[];
   rrule: string | null;
+  /** Original start of the occurrence this item overrides (RECURRENCE-ID); null for normal/master items */
+  recurrence_id?: string | null;
+  /** Excluded occurrence starts (EXDATE), ISO date or datetime */
+  exdates?: string[];
   /** Marks the default daily VJOURNAL entry for `journal_date` */
   is_daily_default: boolean;
   /** YYYY-MM-DD date key for VJOURNAL */

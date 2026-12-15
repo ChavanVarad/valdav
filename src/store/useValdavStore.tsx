@@ -166,7 +166,9 @@ export function ValdavProvider({ children }: { children: React.ReactNode }) {
   const saveItem = useCallback(async (item: CalItem): Promise<CalItem> => {
     const saved = await storage.upsertItem(item);
     setItems((prev) => {
-      const idx = prev.findIndex((x) => x.uid === saved.uid);
+      const idx = prev.findIndex(
+        (x) => x.uid === saved.uid && (x.recurrence_id ?? null) === (saved.recurrence_id ?? null)
+      );
       if (idx >= 0) {
         const next = [...prev];
         next[idx] = saved;

@@ -6,6 +6,113 @@ use std::path::Path;
 use crate::ical::serialize_component;
 use crate::models::{CalItem, Calendar, EventCheck, DEFAULT_CALENDAR_ID};
 
+const ITEMS_DDL: &str = "
+CREATE TABLE IF NOT EXISTS items (
+    uid TEXT NOT NULL,
+    recurrence_id TEXT NOT NULL DEFAULT '',
+    calendar_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    location TEXT,
+    dtstart TEXT,
+    dtend TEXT,
+    due TEXT,
+    all_day INTEGER NOT NULL DEFAULT 0,
+    status TEXT,
+    priority INTEGER NOT NULL DEFAULT 0,
+    percent_complete INTEGER NOT NULL DEFAULT 0,
+    completed_at TEXT,
+    categories_json TEXT NOT NULL DEFAULT '[]',
+    rrule TEXT,
+    exdates_json TEXT NOT NULL DEFAULT '[]',
+    is_daily_default INTEGER NOT NULL DEFAULT 0,
+    journal_date TEXT,
+    raw_ical TEXT,
+    etag TEXT,
+    href TEXT,
+    sync_status TEXT NOT NULL DEFAULT 'local',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (uid, recurrence_id),
+    FOREIGN KEY (calendar_id) REFERENCES calendars(id) ON DELETE CASCADE
+);";
+
+const ITEM_COLS: &str = "uid, recurrence_id, calendar_id, kind, summary, description, location,
+    dtstart, dtend, due, all_day, status, priority, percent_complete, completed_at,
+    categories_json, rrule, exdates_json, is_daily_default, journal_date, raw_ical,
+    etag, href, sync_status, created_at, updated_at";
+
+const UPSERT_ITEM_SQL: &str = "INSERT INTO items
+    (uid, recurrence_id, calendar_id, kind, summary, description, location,
+     dtstart, dtend, due, all_day, status, priority, percent_complete, completed_at,
+     categories_json, rrule, exdates_json, is_daily_default, journal_date, raw_ical,
+     etag, href, sync_status, created_at, updated_at)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+            ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
+    ON CONFLICT(uid, recurrence_id) DO UPDATE SET
+        calendar_id = excluded.calendar_id,
+        kind = excluded.kind,
+        summary = excluded.summary,
+        description = excluded.description,
+        location = excluded.location,
+        dtstart = excluded.dtstart,
+        dtend = excluded.dtend,
+        due = excluded.due,
+        all_day = excluded.all_day,
+        status = excluded.status,
+        priority = excluded.priority,
+        percent_complete = excluded.percent_complete,
+        completed_at = excluded.completed_at,
+        categories_json = excluded.categories_json,
+        rrule = excluded.rrule,
+        exdates_json = excluded.exdates_json,
+        is_daily_default = excluded.is_daily_default,
+        journal_date = excluded.journal_date,
+        raw_ical = excluded.raw_ical,
+        etag = excluded.etag,
+        href = excluded.href,
+        sync_status = excluded.sync_status,
+        updated_at = excluded.updated_at";
+
+fn write_item(conn: &Connection, item: &CalItem) -> Result<(), String> {
+    let cats_json = serde_json::to_string(&item.categories).unwrap_or_else(|_| "[]".into());
+    let ex_json = serde_json::to_string(&item.exdates).unwrap_or_else(|_| "[]".into());
+    conn.execute(
+        UPSERT_ITEM_SQL,
+        params![
+            item.uid,
+            item.recurrence_id.clone().unwrap_or_default(),
+            item.calendar_id,
+            item.kind,
+            item.summary,
+            item.description,
+            item.location,
+            item.dtstart,
+            item.dtend,
+            item.due,
+            if item.all_day { 1 } else { 0 },
+            item.status,
+            item.priority,
+            item.percent_complete,
+            item.completed_at,
+            cats_json,
+            item.rrule,
+            ex_json,
+            if item.is_daily_default { 1 } else { 0 },
+            item.journal_date,
+            item.raw_ical,
+            item.etag,
+            item.href,
+            item.sync_status,
+            item.created_at,
+            item.updated_at,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub struct Database {
     conn: Connection,
 }
@@ -46,38 +153,6 @@ impl Database {
                     updated_at TEXT NOT NULL
                 );
 
-                CREATE TABLE IF NOT EXISTS items (
-                    uid TEXT PRIMARY KEY,
-                    calendar_id TEXT NOT NULL,
-                    kind TEXT NOT NULL,
-                    summary TEXT NOT NULL DEFAULT '',
-                    description TEXT NOT NULL DEFAULT '',
-                    location TEXT,
-                    dtstart TEXT,
-                    dtend TEXT,
-                    due TEXT,
-                    all_day INTEGER NOT NULL DEFAULT 0,
-                    status TEXT,
-                    priority INTEGER NOT NULL DEFAULT 0,
-                    percent_complete INTEGER NOT NULL DEFAULT 0,
-                    completed_at TEXT,
-                    categories_json TEXT NOT NULL DEFAULT '[]',
-                    rrule TEXT,
-                    is_daily_default INTEGER NOT NULL DEFAULT 0,
-                    journal_date TEXT,
-                    raw_ical TEXT,
-                    etag TEXT,
-                    href TEXT,
-                    sync_status TEXT NOT NULL DEFAULT 'local',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    FOREIGN KEY (calendar_id) REFERENCES calendars(id) ON DELETE CASCADE
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_items_kind ON items(kind);
-                CREATE INDEX IF NOT EXISTS idx_items_calendar ON items(calendar_id);
-                CREATE INDEX IF NOT EXISTS idx_items_journal_date ON items(journal_date);
-
                 -- Local overlay table for VEVENT checkboxes (survives Google Calendar & CalDAV re-syncs!)
                 CREATE TABLE IF NOT EXISTS event_checks (
                     event_uid TEXT NOT NULL,
@@ -89,6 +164,8 @@ impl Database {
                 ",
             )
             .map_err(|e| e.to_string())?;
+
+        self.migrate_items()?;
 
         // Idempotent column migrations for existing DBs
         let _ = self
@@ -112,6 +189,60 @@ impl Database {
             )
             .map_err(|e| e.to_string())?;
 
+        Ok(())
+    }
+
+    fn migrate_items(&self) -> Result<(), String> {
+        let columns: Vec<String> = {
+            let mut stmt = self
+                .conn
+                .prepare("PRAGMA table_info(items)")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(1))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+        let exists = !columns.is_empty();
+        let upgraded = columns.iter().any(|c| c == "recurrence_id");
+
+        if exists && !upgraded {
+            // v1 -> v2: primary key becomes (uid, recurrence_id) so that
+            // RECURRENCE-ID overrides can live next to their master event.
+            self.conn
+                .execute_batch("ALTER TABLE items RENAME TO items_old;")
+                .map_err(|e| e.to_string())?;
+            self.conn
+                .execute_batch(ITEMS_DDL)
+                .map_err(|e| e.to_string())?;
+            self.conn
+                .execute_batch(
+                    "INSERT INTO items
+                       (uid, recurrence_id, calendar_id, kind, summary, description, location,
+                        dtstart, dtend, due, all_day, status, priority, percent_complete,
+                        completed_at, categories_json, rrule, exdates_json, is_daily_default,
+                        journal_date, raw_ical, etag, href, sync_status, created_at, updated_at)
+                     SELECT uid, '', calendar_id, kind, summary, description, location,
+                        dtstart, dtend, due, all_day, status, priority, percent_complete,
+                        completed_at, categories_json, rrule, '[]', is_daily_default,
+                        journal_date, raw_ical, etag, href, sync_status, created_at, updated_at
+                     FROM items_old;
+                     DROP TABLE items_old;",
+                )
+                .map_err(|e| e.to_string())?;
+        } else {
+            self.conn
+                .execute_batch(ITEMS_DDL)
+                .map_err(|e| e.to_string())?;
+        }
+
+        self.conn
+            .execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_items_kind ON items(kind);
+                 CREATE INDEX IF NOT EXISTS idx_items_calendar ON items(calendar_id);
+                 CREATE INDEX IF NOT EXISTS idx_items_journal_date ON items(journal_date);",
+            )
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -248,84 +379,62 @@ impl Database {
     }
 
     fn map_item_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CalItem> {
-        let cats_json: String = row.get(14)?;
-        let categories: Vec<String> = serde_json::from_str(&cats_json).unwrap_or_default();
+        let rid: String = row.get(1)?;
+        let cats_json: String = row.get(15)?;
+        let ex_json: String = row.get(17)?;
         Ok(CalItem {
             uid: row.get(0)?,
-            calendar_id: row.get(1)?,
-            kind: row.get(2)?,
-            summary: row.get(3)?,
-            description: row.get(4)?,
-            location: row.get(5)?,
-            dtstart: row.get(6)?,
-            dtend: row.get(7)?,
-            due: row.get(8)?,
-            all_day: row.get::<_, i32>(9)? != 0,
-            status: row.get(10)?,
-            priority: row.get(11)?,
-            percent_complete: row.get(12)?,
-            completed_at: row.get(13)?,
-            categories,
-            rrule: row.get(15)?,
-            is_daily_default: row.get::<_, i32>(16)? != 0,
-            journal_date: row.get(17)?,
-            raw_ical: row.get(18)?,
-            etag: row.get(19)?,
-            href: row.get(20)?,
-            sync_status: row.get(21)?,
-            created_at: row.get(22)?,
-            updated_at: row.get(23)?,
+            recurrence_id: if rid.is_empty() { None } else { Some(rid) },
+            calendar_id: row.get(2)?,
+            kind: row.get(3)?,
+            summary: row.get(4)?,
+            description: row.get(5)?,
+            location: row.get(6)?,
+            dtstart: row.get(7)?,
+            dtend: row.get(8)?,
+            due: row.get(9)?,
+            all_day: row.get::<_, i32>(10)? != 0,
+            status: row.get(11)?,
+            priority: row.get(12)?,
+            percent_complete: row.get(13)?,
+            completed_at: row.get(14)?,
+            categories: serde_json::from_str(&cats_json).unwrap_or_default(),
+            rrule: row.get(16)?,
+            exdates: serde_json::from_str(&ex_json).unwrap_or_default(),
+            is_daily_default: row.get::<_, i32>(18)? != 0,
+            journal_date: row.get(19)?,
+            raw_ical: row.get(20)?,
+            etag: row.get(21)?,
+            href: row.get(22)?,
+            sync_status: row.get(23)?,
+            created_at: row.get(24)?,
+            updated_at: row.get(25)?,
         })
     }
 
     pub fn list_items(&self, calendar_id: Option<&str>) -> Result<Vec<CalItem>, String> {
         let sql = if calendar_id.is_some() {
-            "SELECT uid, calendar_id, kind, summary, description, location,
-                    dtstart, dtend, due, all_day, status, priority, percent_complete,
-                    completed_at, categories_json, rrule, is_daily_default, journal_date,
-                    raw_ical, etag, href, sync_status, created_at, updated_at
-             FROM items
-             WHERE sync_status != 'deleted' AND calendar_id = ?1
-             ORDER BY updated_at DESC"
+            format!("SELECT {ITEM_COLS} FROM items WHERE sync_status != 'deleted' AND calendar_id = ?1 ORDER BY updated_at DESC")
         } else {
-            "SELECT uid, calendar_id, kind, summary, description, location,
-                    dtstart, dtend, due, all_day, status, priority, percent_complete,
-                    completed_at, categories_json, rrule, is_daily_default, journal_date,
-                    raw_ical, etag, href, sync_status, created_at, updated_at
-             FROM items
-             WHERE sync_status != 'deleted'
-             ORDER BY updated_at DESC"
+            format!("SELECT {ITEM_COLS} FROM items WHERE sync_status != 'deleted' ORDER BY updated_at DESC")
         };
-
-        let mut stmt = self.conn.prepare(sql).map_err(|e| e.to_string())?;
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
         let items = if let Some(cid) = calendar_id {
             stmt.query_map(params![cid], Self::map_item_row)
                 .map_err(|e| e.to_string())?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?
         } else {
             stmt.query_map([], Self::map_item_row)
                 .map_err(|e| e.to_string())?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?
         };
-        Ok(items)
+        items.map_err(|e| e.to_string())
     }
 
     /// Includes `sync_status = 'deleted'` tombstones so CalDAV sync can push DELETEs.
     pub fn list_all_items_for_calendar(&self, calendar_id: &str) -> Result<Vec<CalItem>, String> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT uid, calendar_id, kind, summary, description, location,
-                        dtstart, dtend, due, all_day, status, priority, percent_complete,
-                        completed_at, categories_json, rrule, is_daily_default, journal_date,
-                        raw_ical, etag, href, sync_status, created_at, updated_at
-                 FROM items
-                 WHERE calendar_id = ?1",
-            )
-            .map_err(|e| e.to_string())?;
-
+        let sql = format!("SELECT {ITEM_COLS} FROM items WHERE calendar_id = ?1");
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![calendar_id], Self::map_item_row)
             .map_err(|e| e.to_string())?;
@@ -344,79 +453,16 @@ impl Database {
         } else if item.sync_status.is_empty() {
             item.sync_status = "local".to_string();
         }
-
-        let raw = format!(
+        item.raw_ical = Some(format!(
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Valdav//EN\r\n{}\r\nEND:VCALENDAR",
             serialize_component(&item)
-        );
-        item.raw_ical = Some(raw);
-
-        let cats_json = serde_json::to_string(&item.categories).unwrap_or_else(|_| "[]".into());
-
-        self.conn
-            .execute(
-                "INSERT INTO items
-                 (uid, calendar_id, kind, summary, description, location,
-                  dtstart, dtend, due, all_day, status, priority, percent_complete,
-                  completed_at, categories_json, rrule, is_daily_default, journal_date,
-                  raw_ical, etag, href, sync_status, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                         ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
-                 ON CONFLICT(uid) DO UPDATE SET
-                    calendar_id = excluded.calendar_id,
-                    kind = excluded.kind,
-                    summary = excluded.summary,
-                    description = excluded.description,
-                    location = excluded.location,
-                    dtstart = excluded.dtstart,
-                    dtend = excluded.dtend,
-                    due = excluded.due,
-                    all_day = excluded.all_day,
-                    status = excluded.status,
-                    priority = excluded.priority,
-                    percent_complete = excluded.percent_complete,
-                    completed_at = excluded.completed_at,
-                    categories_json = excluded.categories_json,
-                    rrule = excluded.rrule,
-                    is_daily_default = excluded.is_daily_default,
-                    journal_date = excluded.journal_date,
-                    raw_ical = excluded.raw_ical,
-                    etag = excluded.etag,
-                    href = excluded.href,
-                    sync_status = excluded.sync_status,
-                    updated_at = excluded.updated_at",
-                params![
-                    item.uid,
-                    item.calendar_id,
-                    item.kind,
-                    item.summary,
-                    item.description,
-                    item.location,
-                    item.dtstart,
-                    item.dtend,
-                    item.due,
-                    if item.all_day { 1 } else { 0 },
-                    item.status,
-                    item.priority,
-                    item.percent_complete,
-                    item.completed_at,
-                    cats_json,
-                    item.rrule,
-                    if item.is_daily_default { 1 } else { 0 },
-                    item.journal_date,
-                    item.raw_ical,
-                    item.etag,
-                    item.href,
-                    item.sync_status,
-                    item.created_at,
-                    item.updated_at,
-                ],
-            )
-            .map_err(|e| e.to_string())?;
-
+        ));
+        write_item(&self.conn, &item)?;
         Ok(item)
     }
 
+    /// Applies a CalDAV sync result. A series (master + overrides) is always
+    /// replaced as a unit, so overrides deleted on the server disappear locally.
     pub fn apply_caldav_sync(
         &mut self,
         calendar_id: &str,
@@ -424,74 +470,21 @@ impl Database {
         removed_uids: Vec<String>,
     ) -> Result<(), String> {
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
-        for uid in removed_uids {
+        let mut replace_uids: HashSet<String> = removed_uids.into_iter().collect();
+        for item in &synced_items {
+            replace_uids.insert(item.uid.clone());
+        }
+        for uid in &replace_uids {
             tx.execute(
                 "DELETE FROM items WHERE uid = ?1 AND calendar_id = ?2",
                 params![uid, calendar_id],
             )
             .map_err(|e| e.to_string())?;
         }
-        for item in synced_items {
-            let cats_json =
-                serde_json::to_string(&item.categories).unwrap_or_else(|_| "[]".into());
-            tx.execute(
-                "INSERT INTO items
-                 (uid, calendar_id, kind, summary, description, location,
-                  dtstart, dtend, due, all_day, status, priority, percent_complete,
-                  completed_at, categories_json, rrule, is_daily_default, journal_date,
-                  raw_ical, etag, href, sync_status, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                         ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, 'synced', ?22, ?23)
-                 ON CONFLICT(uid) DO UPDATE SET
-                    calendar_id = excluded.calendar_id,
-                    kind = excluded.kind,
-                    summary = excluded.summary,
-                    description = excluded.description,
-                    location = excluded.location,
-                    dtstart = excluded.dtstart,
-                    dtend = excluded.dtend,
-                    due = excluded.due,
-                    all_day = excluded.all_day,
-                    status = excluded.status,
-                    priority = excluded.priority,
-                    percent_complete = excluded.percent_complete,
-                    completed_at = excluded.completed_at,
-                    categories_json = excluded.categories_json,
-                    rrule = excluded.rrule,
-                    is_daily_default = excluded.is_daily_default,
-                    journal_date = excluded.journal_date,
-                    raw_ical = excluded.raw_ical,
-                    etag = excluded.etag,
-                    href = excluded.href,
-                    sync_status = 'synced',
-                    updated_at = excluded.updated_at",
-                params![
-                    item.uid,
-                    calendar_id,
-                    item.kind,
-                    item.summary,
-                    item.description,
-                    item.location,
-                    item.dtstart,
-                    item.dtend,
-                    item.due,
-                    if item.all_day { 1 } else { 0 },
-                    item.status,
-                    item.priority,
-                    item.percent_complete,
-                    item.completed_at,
-                    cats_json,
-                    item.rrule,
-                    if item.is_daily_default { 1 } else { 0 },
-                    item.journal_date,
-                    item.raw_ical,
-                    item.etag,
-                    item.href,
-                    item.created_at,
-                    item.updated_at,
-                ],
-            )
-            .map_err(|e| e.to_string())?;
+        for mut item in synced_items {
+            item.calendar_id = calendar_id.to_string();
+            item.sync_status = "synced".to_string();
+            write_item(&tx, &item)?;
         }
         tx.commit().map_err(|e| e.to_string())?;
         Ok(())
@@ -504,24 +497,29 @@ impl Database {
     ) -> Result<(usize, usize), String> {
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
 
-        let existing_uids: Vec<String> = {
+        let existing: Vec<(String, String)> = {
             let mut stmt = tx
-                .prepare("SELECT uid FROM items WHERE calendar_id = ?1")
+                .prepare("SELECT uid, recurrence_id FROM items WHERE calendar_id = ?1")
                 .map_err(|e| e.to_string())?;
             let rows = stmt
-                .query_map(params![calendar_id], |r| r.get::<_, String>(0))
+                .query_map(params![calendar_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
                 .map_err(|e| e.to_string())?;
             rows.collect::<Result<Vec<_>, _>>()
                 .map_err(|e| e.to_string())?
         };
 
-        let incoming_uids: HashSet<String> = incoming.iter().map(|i| i.uid.clone()).collect();
+        let incoming_keys: HashSet<(String, String)> = incoming
+            .iter()
+            .map(|i| (i.uid.clone(), i.recurrence_id.clone().unwrap_or_default()))
+            .collect();
         let mut removed_count = 0usize;
-        for uid in existing_uids {
-            if !incoming_uids.contains(&uid) {
+        for (uid, rid) in existing {
+            if !incoming_keys.contains(&(uid.clone(), rid.clone())) {
                 tx.execute(
-                    "DELETE FROM items WHERE uid = ?1 AND calendar_id = ?2",
-                    params![uid, calendar_id],
+                    "DELETE FROM items WHERE uid = ?1 AND recurrence_id = ?2 AND calendar_id = ?3",
+                    params![uid, rid, calendar_id],
                 )
                 .map_err(|e| e.to_string())?;
                 removed_count += 1;
@@ -532,77 +530,21 @@ impl Database {
         for mut item in incoming {
             item.calendar_id = calendar_id.to_string();
             item.sync_status = "synced".to_string();
-            let cats_json =
-                serde_json::to_string(&item.categories).unwrap_or_else(|_| "[]".into());
-            tx.execute(
-                "INSERT INTO items
-                 (uid, calendar_id, kind, summary, description, location,
-                  dtstart, dtend, due, all_day, status, priority, percent_complete,
-                  completed_at, categories_json, rrule, is_daily_default, journal_date,
-                  raw_ical, etag, href, sync_status, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-                         ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
-                 ON CONFLICT(uid) DO UPDATE SET
-                    calendar_id = excluded.calendar_id,
-                    kind = excluded.kind,
-                    summary = excluded.summary,
-                    description = excluded.description,
-                    location = excluded.location,
-                    dtstart = excluded.dtstart,
-                    dtend = excluded.dtend,
-                    due = excluded.due,
-                    all_day = excluded.all_day,
-                    status = excluded.status,
-                    priority = excluded.priority,
-                    percent_complete = excluded.percent_complete,
-                    completed_at = excluded.completed_at,
-                    categories_json = excluded.categories_json,
-                    rrule = excluded.rrule,
-                    is_daily_default = excluded.is_daily_default,
-                    journal_date = excluded.journal_date,
-                    raw_ical = excluded.raw_ical,
-                    sync_status = 'synced',
-                    updated_at = excluded.updated_at",
-                params![
-                    item.uid,
-                    item.calendar_id,
-                    item.kind,
-                    item.summary,
-                    item.description,
-                    item.location,
-                    item.dtstart,
-                    item.dtend,
-                    item.due,
-                    if item.all_day { 1 } else { 0 },
-                    item.status,
-                    item.priority,
-                    item.percent_complete,
-                    item.completed_at,
-                    cats_json,
-                    item.rrule,
-                    if item.is_daily_default { 1 } else { 0 },
-                    item.journal_date,
-                    item.raw_ical,
-                    item.etag,
-                    item.href,
-                    item.sync_status,
-                    item.created_at,
-                    item.updated_at,
-                ],
-            )
-            .map_err(|e| e.to_string())?;
+            write_item(&tx, &item)?;
         }
 
-        // Note: `event_checks` is untouched during feed refresh so local checkboxes survive!
+        // `event_checks` is untouched during feed refresh so local checkboxes survive.
         tx.commit().map_err(|e| e.to_string())?;
         Ok((imported_count, removed_count))
     }
 
+    /// Deletes a whole series (master + overrides). Previously synced items are
+    /// tombstoned so the next CalDAV sync can push the DELETE.
     pub fn delete_item(&self, uid: &str) -> Result<(), String> {
         let row: Option<(String, Option<String>)> = self
             .conn
             .query_row(
-                "SELECT sync_status, href FROM items WHERE uid = ?1",
+                "SELECT sync_status, href FROM items WHERE uid = ?1 ORDER BY recurrence_id LIMIT 1",
                 params![uid],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )

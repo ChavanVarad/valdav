@@ -1,5 +1,5 @@
 use reqwest::Method;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::ical::{parse_ics, serialize_items_to_ics};
 use crate::models::{CalItem, Calendar, DiscoveredCaldavCalendar};
@@ -357,18 +357,24 @@ pub async fn sync_caldav_calendar(
 
     let mut pushed_count = 0usize;
     let mut deleted_count = 0usize;
-    let mut removed_uids: Vec<String> = Vec::new();
-    let mut pushed_by_uid: HashMap<String, CalItem> = HashMap::new();
+    let mut removed_uids: HashSet<String> = HashSet::new();
+
+    // One CalDAV resource holds a whole series: the master plus any RECURRENCE-ID
+    // overrides share a UID, so group local rows by UID.
+    let mut groups: BTreeMap<String, Vec<CalItem>> = BTreeMap::new();
+    for item in &local_items {
+        groups.entry(item.uid.clone()).or_default().push(item.clone());
+    }
 
     // 1. Push deletions (tombstones)
-    for item in &local_items {
-        if item.sync_status != "deleted" {
+    for (uid, rows) in &groups {
+        if !rows.iter().any(|r| r.sync_status == "deleted") {
             continue;
         }
-        if let Some(ref href) = item.href {
-            let url = resolve_href(&collection_url, href);
+        if let Some(reference) = rows.iter().find(|r| r.href.is_some()) {
+            let url = resolve_href(&collection_url, reference.href.as_deref().unwrap_or(""));
             let mut req = client.delete(&url).basic_auth(username, Some(password));
-            if let Some(ref etag) = item.etag {
+            if let Some(ref etag) = reference.etag {
                 req = req.header("If-Match", format!("\"{etag}\""));
             }
             let resp = req.send().await.map_err(|e| e.to_string())?;
@@ -381,38 +387,49 @@ pub async fn sync_caldav_calendar(
             }
             deleted_count += 1;
         }
-        removed_uids.push(item.uid.clone());
+        removed_uids.insert(uid.clone());
     }
 
-    // 2. Push local/dirty creations & updates
-    for item in &local_items {
-        if item.sync_status != "local" && item.sync_status != "dirty" {
+    // 2. Push local/dirty creations & updates (whole series per resource)
+    let mut pushed_groups: HashMap<String, Vec<CalItem>> = HashMap::new();
+    for (uid, rows) in &groups {
+        if rows.iter().any(|r| r.sync_status == "deleted") {
             continue;
         }
+        if !rows
+            .iter()
+            .any(|r| r.sync_status == "local" || r.sync_status == "dirty")
+        {
+            continue;
+        }
+        let master = rows
+            .iter()
+            .find(|r| r.recurrence_id.is_none())
+            .unwrap_or(&rows[0]);
         if !calendar.supported_components.is_empty()
-            && !calendar.supported_components.iter().any(|c| c == &item.kind)
+            && !calendar.supported_components.iter().any(|c| c == &master.kind)
         {
             continue;
         }
 
-        let resource_url = match item.href {
+        let reference = rows.iter().find(|r| r.href.is_some()).unwrap_or(master);
+        let resource_url = match reference.href {
             Some(ref h) => resolve_href(&collection_url, h),
-            None => format!("{}{}.ics", collection_url, percent_encode(&item.uid)),
+            None => format!("{}{}.ics", collection_url, percent_encode(uid)),
         };
-
-        let payload = serialize_items_to_ics(std::slice::from_ref(item), &calendar.name);
+        let payload = serialize_items_to_ics(rows, &calendar.name);
 
         let mut req = client
             .put(&resource_url)
             .basic_auth(username, Some(password))
             .header("Content-Type", "text/calendar; charset=utf-8")
             .body(payload.clone());
-        if let Some(ref etag) = item.etag {
+        if let Some(ref etag) = reference.etag {
             req = req.header("If-Match", format!("\"{etag}\""));
         }
 
         let mut resp = req.send().await.map_err(|e| e.to_string())?;
-        if resp.status().as_u16() == 412 && item.etag.is_some() {
+        if resp.status().as_u16() == 412 && reference.etag.is_some() {
             resp = client
                 .put(&resource_url)
                 .basic_auth(username, Some(password))
@@ -428,7 +445,7 @@ pub async fn sync_caldav_calendar(
             let err_text = resp.text().await.unwrap_or_default();
             return Err(format!(
                 "Failed to push \"{}\" to Nextcloud (HTTP {st}): {}",
-                item.summary,
+                master.summary,
                 err_text.chars().take(140).collect::<String>()
             ));
         }
@@ -439,13 +456,16 @@ pub async fn sync_caldav_calendar(
             .and_then(|v| v.to_str().ok())
             .map(|s| s.trim_matches('"').to_string());
 
-        let mut updated = item.clone();
-        updated.href = Some(url_path(&resource_url));
-        if new_etag.is_some() {
-            updated.etag = new_etag;
+        let href = url_path(&resource_url);
+        let mut updated_rows = rows.clone();
+        for r in updated_rows.iter_mut() {
+            r.href = Some(href.clone());
+            if new_etag.is_some() {
+                r.etag = new_etag.clone();
+            }
+            r.sync_status = "synced".to_string();
         }
-        updated.sync_status = "synced".to_string();
-        pushed_by_uid.insert(updated.uid.clone(), updated);
+        pushed_groups.insert(uid.clone(), updated_rows);
         pushed_count += 1;
     }
 
@@ -500,30 +520,29 @@ pub async fn sync_caldav_calendar(
         }
     }
 
-    // Any previously synced item missing remotely was deleted on Nextcloud
-    for item in &local_items {
-        if item.sync_status == "synced"
-            && !seen_remote_uids.contains(&item.uid)
-            && !pushed_by_uid.contains_key(&item.uid)
+    // Previously synced series missing remotely were deleted on Nextcloud
+    for (uid, rows) in &groups {
+        if rows.iter().all(|r| r.sync_status == "synced")
+            && !seen_remote_uids.contains(uid)
+            && !pushed_groups.contains_key(uid)
         {
-            removed_uids.push(item.uid.clone());
+            removed_uids.insert(uid.clone());
         }
     }
 
     let pulled_count = pulled_items.len();
-    let mut final_map: HashMap<String, CalItem> = HashMap::new();
-    for p in pulled_items {
-        final_map.insert(p.uid.clone(), p);
-    }
-    for (uid, pushed) in pushed_by_uid {
-        final_map.entry(uid).or_insert(pushed);
+    let mut synced_items = pulled_items;
+    for (uid, rows) in pushed_groups {
+        if !seen_remote_uids.contains(&uid) {
+            synced_items.extend(rows);
+        }
     }
 
     Ok(CaldavSyncOutcome {
         pushed_count,
         pulled_count,
         deleted_count,
-        synced_items: final_map.into_values().collect(),
-        removed_uids,
+        synced_items,
+        removed_uids: removed_uids.into_iter().collect(),
     })
 }

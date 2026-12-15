@@ -14,7 +14,7 @@ import {
 import type { CalItem, ComponentKind } from "../types";
 import {
   addDays,
-  expandEventOccurrences,
+  expandAllEvents,
   extractDateKey,
   formatDayHeader,
   formatHumanDate,
@@ -74,13 +74,15 @@ export function AgendaView({
 
   // VEVENT occurrences for the selected day (includes Google Calendar feeds!)
   const eventOccurrences = useMemo(() => {
-    const occs = items
-      .filter((item) => {
+    const occs = expandAllEvents(
+      items.filter((item) => {
         if (item.kind !== "VEVENT") return false;
         const cal = enabledCalendarMap.get(item.calendar_id);
         return cal ? cal.enabled : true;
-      })
-      .flatMap((item) => expandEventOccurrences(item, dateKey, dateKey));
+      }),
+      dateKey,
+      dateKey
+    );
 
     return occs.sort((a, b) => {
       if (a.allDay !== b.allDay) return a.allDay ? -1 : 1;

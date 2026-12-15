@@ -1,5 +1,10 @@
 import type { CalItem, EventCheck, EventOccurrence } from "../types";
 
+export interface SkipSet {
+  instants: Set<number>;
+  days: Set<string>;
+}
+
 export const DEFAULT_CALENDAR_ID = "local-personal";
 
 export function pad2(n: number): string {
@@ -216,7 +221,8 @@ function parseRRule(rrule: string): ParsedRRule | null {
 export function expandEventOccurrences(
   item: CalItem,
   rangeStartKey: string,
-  rangeEndKey: string
+  rangeEndKey: string,
+  skip?: SkipSet
 ): EventOccurrence[] {
   if (item.kind !== "VEVENT" || !item.dtstart) return [];
 
@@ -242,6 +248,9 @@ export function expandEventOccurrences(
   winEnd.setHours(23, 59, 59, 999);
 
   const emitSpan = (occStart: Date): EventOccurrence[] => {
+    if (skip && (skip.instants.has(occStart.getTime()) || skip.days.has(toDateKey(occStart)))) {
+      return [];
+    }
     const occEnd = new Date(occStart.getTime() + durationMs);
     if (occEnd.getTime() <= winStart.getTime() && occStart.getTime() < winStart.getTime()) {
       return [];
@@ -380,6 +389,61 @@ export function expandEventOccurrences(
   }
 
   return occurrences;
+}
+
+function occurrenceKeyFromStart(iso: string, allDay: boolean): string {
+  if (iso.length === 10) return iso;
+  const d = parseIsoDateTime(iso);
+  if (!d) return iso;
+  return allDay
+    ? toDateKey(d)
+    : `${toDateKey(d)}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+/**
+ * Expands all VEVENTs for a window, correctly handling recurring series:
+ * EXDATE exclusions, RECURRENCE-ID overrides (moved/edited single occurrences)
+ * and cancelled items.
+ */
+export function expandAllEvents(
+  items: CalItem[],
+  rangeStartKey: string,
+  rangeEndKey: string
+): EventOccurrence[] {
+  const groups = new Map<string, { master?: CalItem; overrides: CalItem[] }>();
+  for (const it of items) {
+    if (it.kind !== "VEVENT") continue;
+    const g = groups.get(it.uid) ?? { overrides: [] };
+    if (it.recurrence_id) g.overrides.push(it);
+    else g.master = it;
+    groups.set(it.uid, g);
+  }
+
+  const out: EventOccurrence[] = [];
+  for (const g of groups.values()) {
+    if (g.master && g.master.status !== "CANCELLED") {
+      const skip: SkipSet = { instants: new Set(), days: new Set() };
+      const addSkip = (iso: string) => {
+        if (iso.length === 10) skip.days.add(iso);
+        else {
+          const d = parseIsoDateTime(iso);
+          if (d) skip.instants.add(d.getTime());
+        }
+      };
+      g.master.exdates?.forEach(addSkip);
+      g.overrides.forEach((o) => addSkip(o.recurrence_id!));
+      out.push(...expandEventOccurrences(g.master, rangeStartKey, rangeEndKey, skip));
+    }
+    for (const o of g.overrides) {
+      if (o.status === "CANCELLED") continue;
+      const key = occurrenceKeyFromStart(o.recurrence_id!, o.all_day);
+      for (const occ of expandEventOccurrences({ ...o, rrule: null }, rangeStartKey, rangeEndKey)) {
+        out.push({ ...occ, occurrenceKey: key });
+      }
+    }
+    if (!g.master) continue;
+  }
+  return out;
 }
 
 export function eventCheckKey(eventUid: string, occurrenceKey: string): string {

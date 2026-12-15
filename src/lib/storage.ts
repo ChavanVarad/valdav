@@ -224,7 +224,9 @@ class BrowserStorageBackend implements StorageBackend {
         item.sync_status === "synced" ? "dirty" : item.sync_status || "local",
     };
     clean.raw_ical = `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Valdav//EN\r\n${serializeItemToComponent(clean)}\r\nEND:VCALENDAR`;
-    const idx = items.findIndex((x) => x.uid === clean.uid);
+    const idx = items.findIndex(
+      (x) => x.uid === clean.uid && (x.recurrence_id ?? null) === (clean.recurrence_id ?? null)
+    );
     if (idx >= 0) items[idx] = clean;
     else items.push(clean);
     this.writeJson(LS_ITEMS, items);
@@ -370,11 +372,11 @@ class BrowserStorageBackend implements StorageBackend {
 
       // Keep any local unsynced items that weren't pushed (e.g. unsupported component),
       // replace synced items with server truth
-      const syncedByUid = new Map(outcome.syncedItems.map((i) => [i.uid, i]));
+      const syncedUids = new Set(outcome.syncedItems.map((i) => i.uid));
       const survivingLocal = calItems.filter(
         (i) =>
           !removedSet.has(i.uid) &&
-          !syncedByUid.has(i.uid) &&
+          !syncedUids.has(i.uid) &&
           i.sync_status !== "deleted"
       );
 
@@ -406,9 +408,10 @@ class BrowserStorageBackend implements StorageBackend {
   async importIcs(icsText: string, calendarId = DEFAULT_CALENDAR_ID): Promise<number> {
     const parsed = parseIcs(icsText, calendarId);
     const items = this.readJson<CalItem[]>(LS_ITEMS, []);
-    const byUid = new Map(items.map((i) => [i.uid, i]));
+    const keyOf = (i: CalItem) => `${i.uid}|${i.recurrence_id ?? ""}`;
+    const byUid = new Map(items.map((i) => [keyOf(i), i]));
     for (const incoming of parsed.items) {
-      byUid.set(incoming.uid, { ...incoming, calendar_id: calendarId });
+      byUid.set(keyOf(incoming), { ...incoming, calendar_id: calendarId });
     }
     this.writeJson(LS_ITEMS, Array.from(byUid.values()));
     return parsed.items.length;

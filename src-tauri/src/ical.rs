@@ -117,6 +117,18 @@ fn parse_property(line: &str) -> Option<IcalProp> {
     })
 }
 
+fn tz_to_utc_iso(naive: NaiveDateTime, tzid: &str) -> Option<String> {
+    use chrono::TimeZone;
+    let tz: chrono_tz::Tz = tzid.parse().ok()?;
+    let local = tz.from_local_datetime(&naive).earliest()?;
+    Some(
+        local
+            .with_timezone(&Utc)
+            .format("%Y-%m-%dT%H:%M:%SZ")
+            .to_string(),
+    )
+}
+
 fn parse_ical_date(prop: &IcalProp) -> Option<(String, bool)> {
     let v = prop.value.trim();
     let is_date_param = prop
@@ -143,6 +155,14 @@ fn parse_ical_date(prop: &IcalProp) -> Option<(String, bool)> {
         if is_utc {
             return Some((format!("{y}-{m}-{d}T{hh}:{mm}:{ss}Z"), false));
         } else {
+            if let Some(tzid) = prop.params.get("TZID") {
+                if let Ok(naive) = NaiveDateTime::parse_from_str(&v[0..15], "%Y%m%dT%H%M%S") {
+                    if let Some(utc) = tz_to_utc_iso(naive, tzid) {
+                        return Some((utc, false));
+                    }
+                }
+            }
+            // Floating time (or unknown TZID): treat as local wall time
             return Some((format!("{y}-{m}-{d}T{hh}:{mm}:{ss}"), false));
         }
     }
@@ -370,6 +390,23 @@ fn build_item(
         .map(|p| p.value.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    let mut exdates: Vec<String> = Vec::new();
+    for ep in props.iter().filter(|p| p.name == "EXDATE") {
+        for part in ep.value.split(',') {
+            let single = IcalProp {
+                name: ep.name.clone(),
+                params: ep.params.clone(),
+                value: part.trim().to_string(),
+            };
+            if let Some((iso, _)) = parse_ical_date(&single) {
+                exdates.push(iso);
+            }
+        }
+    }
+    let recurrence_id = find("RECURRENCE-ID")
+        .and_then(parse_ical_date)
+        .map(|d| d.0);
+
     let mut categories: Vec<String> = Vec::new();
     for cp in props.iter().filter(|p| p.name == "CATEGORIES") {
         for part in cp.value.split(',') {
@@ -436,6 +473,8 @@ fn build_item(
         completed_at: completed_parsed.map(|d| d.0),
         categories,
         rrule,
+        recurrence_id,
+        exdates,
         is_daily_default: kind == "VJOURNAL" && (daily_flag || uid.starts_with("daily-")),
         journal_date,
         raw_ical: Some(raw_ical),
@@ -522,6 +561,33 @@ pub fn serialize_component(item: &CalItem) -> String {
     if !item.categories.is_empty() {
         let joined: Vec<String> = item.categories.iter().map(|c| escape_text(c)).collect();
         lines.push(format!("CATEGORIES:{}", joined.join(",")));
+    }
+    if let Some(ref rid) = item.recurrence_id {
+        if rid.len() == 10 {
+            lines.push(format!("RECURRENCE-ID;VALUE=DATE:{}", format_ical_date_only(rid)));
+        } else {
+            lines.push(format!("RECURRENCE-ID:{}", format_ical_datetime_utc(rid)));
+        }
+    }
+    if !item.exdates.is_empty() {
+        let timed: Vec<String> = item
+            .exdates
+            .iter()
+            .filter(|x| x.len() != 10)
+            .map(|x| format_ical_datetime_utc(x))
+            .collect();
+        let days: Vec<String> = item
+            .exdates
+            .iter()
+            .filter(|x| x.len() == 10)
+            .map(|x| format_ical_date_only(x))
+            .collect();
+        if !timed.is_empty() {
+            lines.push(format!("EXDATE:{}", timed.join(",")));
+        }
+        if !days.is_empty() {
+            lines.push(format!("EXDATE;VALUE=DATE:{}", days.join(",")));
+        }
     }
     if let Some(ref rrule) = item.rrule {
         let cleaned = rrule.trim().trim_start_matches("RRULE:");

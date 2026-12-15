@@ -281,59 +281,61 @@ export async function syncCaldavCalendarBrowser(
 
   let pushedCount = 0;
   let deletedCount = 0;
-  const removedUids: string[] = [];
+  const removedUids = new Set<string>();
+
+  // One CalDAV resource holds a whole series: the master plus any
+  // RECURRENCE-ID overrides share a UID, so group by UID.
+  const groups = new Map<string, CalItem[]>();
+  for (const item of allItemsForCalendar) {
+    const g = groups.get(item.uid) ?? [];
+    g.push(item);
+    groups.set(item.uid, g);
+  }
 
   // 1. Push deletions (tombstones)
-  for (const item of allItemsForCalendar) {
-    if (item.sync_status !== "deleted") continue;
-    if (item.href) {
-      const url = resolveHref(collectionUrl, item.href);
+  for (const [uid, rows] of groups) {
+    if (!rows.some((r) => r.sync_status === "deleted")) continue;
+    const ref = rows.find((r) => r.href);
+    if (ref?.href) {
+      const url = resolveHref(collectionUrl, ref.href);
       const delHeaders: Record<string, string> = {};
-      if (item.etag) delHeaders["If-Match"] = `"${item.etag}"`;
+      if (ref.etag) delHeaders["If-Match"] = `"${ref.etag}"`;
       const res = await caldavRequest(url, "DELETE", username, password, delHeaders);
-      if (res.status === 412 && item.etag) {
-        // Retry without If-Match if ETag drifted
+      if (res.status === 412 && ref.etag) {
         await caldavRequest(url, "DELETE", username, password);
       }
       deletedCount++;
     }
-    removedUids.push(item.uid);
+    removedUids.add(uid);
   }
 
-  // 2. Push local/dirty creations & edits
-  const pushedByUid = new Map<string, CalItem>();
-  for (const item of allItemsForCalendar) {
-    if (item.sync_status !== "local" && item.sync_status !== "dirty") continue;
+  // 2. Push local/dirty creations & edits (whole series per resource)
+  const pushedByUid = new Map<string, CalItem[]>();
+  for (const [uid, rows] of groups) {
+    if (rows.some((r) => r.sync_status === "deleted")) continue;
+    if (!rows.some((r) => r.sync_status === "local" || r.sync_status === "dirty")) continue;
 
-    // Respect calendar's supported component set if server restricts (e.g. Tasks vs Events)
+    const master = rows.find((r) => !r.recurrence_id) ?? rows[0];
     if (
       calendar.supported_components.length > 0 &&
-      !calendar.supported_components.includes(item.kind)
+      !calendar.supported_components.includes(master.kind)
     ) {
       continue;
     }
 
-    const resourceUrl = item.href
-      ? resolveHref(collectionUrl, item.href)
-      : `${collectionUrl}${encodeURIComponent(item.uid)}.ics`;
+    const ref = rows.find((r) => r.href) ?? master;
+    const resourceUrl = ref.href
+      ? resolveHref(collectionUrl, ref.href)
+      : `${collectionUrl}${encodeURIComponent(uid)}.ics`;
 
-    const icsPayload = serializeItemsToIcs([item], calendar.name);
+    const icsPayload = serializeItemsToIcs(rows, calendar.name);
     const putHeaders: Record<string, string> = {
       "Content-Type": "text/calendar; charset=utf-8",
     };
-    if (item.etag) putHeaders["If-Match"] = `"${item.etag}"`;
+    if (ref.etag) putHeaders["If-Match"] = `"${ref.etag}"`;
 
-    let res = await caldavRequest(
-      resourceUrl,
-      "PUT",
-      username,
-      password,
-      putHeaders,
-      icsPayload
-    );
-
-    if (res.status === 412 && item.etag) {
-      // Retry overwrite if ETag changed
+    let res = await caldavRequest(resourceUrl, "PUT", username, password, putHeaders, icsPayload);
+    if (res.status === 412 && ref.etag) {
       res = await caldavRequest(
         resourceUrl,
         "PUT",
@@ -343,20 +345,18 @@ export async function syncCaldavCalendarBrowser(
         icsPayload
       );
     }
-
     if (res.status < 200 || res.status >= 300) {
       throw new Error(
-        `Failed to push "${item.summary}" to Nextcloud (HTTP ${res.status}): ${res.text.slice(0, 140)}`
+        `Failed to push "${master.summary}" to Nextcloud (HTTP ${res.status}): ${res.text.slice(0, 140)}`
       );
     }
 
     pushedCount++;
-    pushedByUid.set(item.uid, {
-      ...item,
-      href: new URL(resourceUrl).pathname,
-      etag: res.etag ?? item.etag,
-      sync_status: "synced",
-    });
+    const href = new URL(resourceUrl).pathname;
+    pushedByUid.set(
+      uid,
+      rows.map((r) => ({ ...r, href, etag: res.etag ?? ref.etag, sync_status: "synced" as const }))
+    );
   }
 
   // 3. Pull remote state via REPORT calendar-query
@@ -365,13 +365,9 @@ export async function syncCaldavCalendarBrowser(
     "REPORT",
     username,
     password,
-    {
-      Depth: "1",
-      "Content-Type": "application/xml; charset=utf-8",
-    },
+    { Depth: "1", "Content-Type": "application/xml; charset=utf-8" },
     CALENDAR_QUERY_XML
   );
-
   if (reportRes.status === 401 || reportRes.status === 403) {
     throw new Error(
       `Nextcloud authentication failed (HTTP ${reportRes.status}). Check your credentials.`
@@ -383,13 +379,10 @@ export async function syncCaldavCalendarBrowser(
     );
   }
 
-  const remoteResources = parseMultistatusResources(reportRes.text, collectionUrl);
   const pulledItems: CalItem[] = [];
   const seenRemoteUids = new Set<string>();
-
-  for (const r of remoteResources) {
-    const parsed = parseIcs(r.ical, calendar.id);
-    for (const item of parsed.items) {
+  for (const r of parseMultistatusResources(reportRes.text, collectionUrl)) {
+    for (const item of parseIcs(r.ical, calendar.id).items) {
       seenRemoteUids.add(item.uid);
       pulledItems.push({
         ...item,
@@ -401,29 +394,27 @@ export async function syncCaldavCalendarBrowser(
     }
   }
 
-  // Any previously synced item that is no longer on the server was deleted remotely
-  for (const item of allItemsForCalendar) {
+  // Previously synced series that vanished from the server were deleted remotely
+  for (const [uid, rows] of groups) {
     if (
-      item.sync_status === "synced" &&
-      !seenRemoteUids.has(item.uid) &&
-      !pushedByUid.has(item.uid)
+      rows.every((r) => r.sync_status === "synced") &&
+      !seenRemoteUids.has(uid) &&
+      !pushedByUid.has(uid)
     ) {
-      removedUids.push(item.uid);
+      removedUids.add(uid);
     }
   }
 
-  // Merge pushed items that server might not have returned yet
-  const finalByUid = new Map<string, CalItem>();
-  for (const p of pulledItems) finalByUid.set(p.uid, p);
-  for (const [uid, pushed] of pushedByUid) {
-    if (!finalByUid.has(uid)) finalByUid.set(uid, pushed);
+  const syncedItems = [...pulledItems];
+  for (const [uid, rows] of pushedByUid) {
+    if (!seenRemoteUids.has(uid)) syncedItems.push(...rows);
   }
 
   return {
     pushedCount,
     pulledCount: pulledItems.length,
     deletedCount,
-    syncedItems: Array.from(finalByUid.values()),
-    removedUids,
+    syncedItems,
+    removedUids: Array.from(removedUids),
   };
 }

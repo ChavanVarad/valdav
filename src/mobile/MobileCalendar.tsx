@@ -3,7 +3,7 @@ import { BookOpen, ChevronLeft, ChevronRight } from "lucide-react";
 import type { CalItem, ComponentKind, EventOccurrence } from "../types";
 import {
   addMonths,
-  expandEventOccurrences,
+  expandAllEvents,
   extractDateKey,
   formatDayHeader,
   formatHumanDate,
@@ -52,12 +52,11 @@ export function MobileCalendar({ onCreateItem, onEditItem, onOpenJournal }: Prop
     const events = new Map<string, EventOccurrence[]>();
     const todos = new Map<string, CalItem[]>();
     const notes = new Set<string>();
+    const vevents: CalItem[] = [];
     for (const item of items) {
       if (calMap.get(item.calendar_id)?.enabled === false) continue;
       if (item.kind === "VEVENT") {
-        for (const o of expandEventOccurrences(item, rangeStart, rangeEnd)) {
-          events.set(o.dateKey, [...(events.get(o.dateKey) ?? []), o]);
-        }
+        vevents.push(item);
       } else if (item.kind === "VTODO") {
         const k = extractDateKey(item.due) ?? extractDateKey(item.dtstart);
         if (k && k >= rangeStart && k <= rangeEnd) todos.set(k, [...(todos.get(k) ?? []), item]);
@@ -65,6 +64,9 @@ export function MobileCalendar({ onCreateItem, onEditItem, onOpenJournal }: Prop
         const k = item.journal_date ?? extractDateKey(item.dtstart);
         if (k && (item.description.trim() || !item.is_daily_default)) notes.add(k);
       }
+    }
+    for (const o of expandAllEvents(vevents, rangeStart, rangeEnd)) {
+      events.set(o.dateKey, [...(events.get(o.dateKey) ?? []), o]);
     }
     for (const list of events.values())
       list.sort((a, b) =>

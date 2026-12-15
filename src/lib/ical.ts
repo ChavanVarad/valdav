@@ -97,6 +97,28 @@ function parseProperty(line: string): IcalProperty | null {
  * - YYYYMMDDTHHMMSSZ -> { iso: 'YYYY-MM-DDTHH:mm:ssZ', allDay: false }
  * - YYYYMMDDTHHMMSS (floating or TZID) -> { iso: 'YYYY-MM-DDTHH:mm:ss', allDay: false }
  */
+function zonedToUtcIso(
+  y: number, mo: number, d: number, h: number, mi: number, sec: number, tz: string
+): string | null {
+  try {
+    const dtf = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit",
+      day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+    });
+    const offsetAt = (t: number) => {
+      const parts: Record<string, string> = {};
+      for (const p of dtf.formatToParts(new Date(t))) parts[p.type] = p.value;
+      return Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second) - t;
+    };
+    const wall = Date.UTC(y, mo - 1, d, h, mi, sec);
+    let t = wall - offsetAt(wall);
+    t = wall - offsetAt(t);
+    return new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z");
+  } catch {
+    return null; // unknown timezone name -> caller falls back to floating time
+  }
+}
+
 function parseIcalDate(
   prop: IcalProperty | undefined
 ): { iso: string; allDay: boolean } | null {
@@ -117,7 +139,12 @@ function parseIcalDate(
     if (z === "Z") {
       return { iso: `${y}-${mo}-${da}T${h}:${mi}:${s}Z`, allDay: false };
     }
-    // Floating or TZID-qualified local wall time
+    const tzid = prop.params.TZID;
+    if (tzid) {
+      const utc = zonedToUtcIso(+y, +mo, +da, +h, +mi, +s, tzid);
+      if (utc) return { iso: utc, allDay: false };
+    }
+    // Floating time (or unknown TZID): treat as local wall time
     return { iso: `${y}-${mo}-${da}T${h}:${mi}:${s}`, allDay: false };
   }
 
@@ -214,6 +241,15 @@ export function parseIcs(
       parseInt(findProp("PERCENT-COMPLETE")?.value ?? "0", 10) || 0;
     const rrule = findProp("RRULE")?.value.trim() || null;
 
+    const exdates: string[] = [];
+    for (const p of findAllProps("EXDATE")) {
+      for (const v of p.value.split(",")) {
+        const r = parseIcalDate({ ...p, value: v.trim() });
+        if (r) exdates.push(r.iso);
+      }
+    }
+    const recurrenceId = parseIcalDate(findProp("RECURRENCE-ID"))?.iso ?? null;
+
     const categories: string[] = [];
     for (const cp of findAllProps("CATEGORIES")) {
       for (const cat of cp.value.split(",")) {
@@ -265,6 +301,8 @@ export function parseIcs(
       completed_at: completedParsed?.iso ?? null,
       categories,
       rrule,
+      recurrence_id: recurrenceId,
+      exdates,
       is_daily_default:
         currentKind === "VJOURNAL" &&
         (dailyFlag || uid.startsWith("daily-")),
@@ -403,6 +441,19 @@ export function serializeItemToComponent(item: CalItem): string {
   }
   if (item.categories.length > 0) {
     lines.push(`CATEGORIES:${item.categories.map(escapeIcalText).join(",")}`);
+  }
+  if (item.recurrence_id) {
+    lines.push(
+      item.recurrence_id.length === 10
+        ? `RECURRENCE-ID;VALUE=DATE:${formatIcalDateOnly(item.recurrence_id)}`
+        : `RECURRENCE-ID:${formatIcalDateTimeUtc(item.recurrence_id)}`
+    );
+  }
+  if (item.exdates && item.exdates.length > 0) {
+    const dayOnly = item.exdates.filter((x) => x.length === 10);
+    const timed = item.exdates.filter((x) => x.length !== 10);
+    if (timed.length) lines.push(`EXDATE:${timed.map(formatIcalDateTimeUtc).join(",")}`);
+    if (dayOnly.length) lines.push(`EXDATE;VALUE=DATE:${dayOnly.map(formatIcalDateOnly).join(",")}`);
   }
   if (item.rrule) {
     lines.push(`RRULE:${item.rrule.replace(/^RRULE:/i, "")}`);

@@ -12,7 +12,7 @@ import type { CalItem, ComponentKind, EventOccurrence } from "../types";
 import {
   addDays,
   addMonths,
-  expandEventOccurrences,
+  expandAllEvents,
   extractDateKey,
   formatHumanDate,
   formatTime,
@@ -72,18 +72,14 @@ export function CalendarView({
     const evMap = new Map<string, EventOccurrence[]>();
     const tdMap = new Map<string, CalItem[]>();
     const jrMap = new Map<string, CalItem[]>();
+    const vevents: CalItem[] = [];
 
     for (const item of items) {
       const cal = calMap.get(item.calendar_id);
       if (cal && !cal.enabled) continue;
 
       if (item.kind === "VEVENT") {
-        const occs = expandEventOccurrences(item, rangeStart, rangeEnd);
-        for (const occ of occs) {
-          const list = evMap.get(occ.dateKey) || [];
-          list.push(occ);
-          evMap.set(occ.dateKey, list);
-        }
+        vevents.push(item);
       } else if (item.kind === "VTODO") {
         const dk = extractDateKey(item.due) ?? extractDateKey(item.dtstart);
         if (dk && dk >= rangeStart && dk <= rangeEnd) {
@@ -103,6 +99,12 @@ export function CalendarView({
           }
         }
       }
+    }
+
+    for (const occ of expandAllEvents(vevents, rangeStart, rangeEnd)) {
+      const list = evMap.get(occ.dateKey) || [];
+      list.push(occ);
+      evMap.set(occ.dateKey, list);
     }
 
     for (const [, list] of evMap) {
