@@ -255,66 +255,284 @@ fn parse_calendars_xml(xml: &str, base_url: &str) -> Vec<DiscoveredCaldavCalenda
     results
 }
 
+// ---------------------------------------------------------------------------
+// Error reporting: every failure says WHAT failed, WHERE, and what to check.
+// ---------------------------------------------------------------------------
+
+fn describe_reqwest_error(e: &reqwest::Error) -> (String, String) {
+    let mut chain = vec![e.to_string()];
+    let mut src = std::error::Error::source(e);
+    while let Some(inner) = src {
+        chain.push(inner.to_string());
+        src = inner.source();
+    }
+    let detail = chain.join(": ");
+    let lower = detail.to_lowercase();
+
+    let (problem, hint) = if e.is_timeout() {
+        (
+            "The server did not respond in time.",
+            "Check the address and your internet connection. The server may be down or very slow.",
+        )
+    } else if lower.contains("certificate") || lower.contains("tls") || lower.contains("ssl") {
+        (
+            "A secure (TLS/SSL) connection could not be established.",
+            "The server certificate may be self-signed, expired, or issued for a different hostname. Check that the address matches your certificate.",
+        )
+    } else if lower.contains("dns")
+        || lower.contains("lookup")
+        || lower.contains("resolve")
+        || lower.contains("name or service")
+        || lower.contains("nodename")
+    {
+        (
+            "That server address could not be found.",
+            "Check the spelling of the host name, and that this device has internet or VPN access to it.",
+        )
+    } else if e.is_connect() {
+        (
+            "Could not connect to the server.",
+            "The server may be down, the port may be wrong, a firewall/VPN may be blocking it, or this device is offline.",
+        )
+    } else if e.is_builder() {
+        (
+            "That is not a valid URL.",
+            "Start with https:// and double-check the address, e.g. https://cloud.example.com",
+        )
+    } else {
+        ("The request could not be completed.", "")
+    };
+
+    (
+        problem.to_string(),
+        format!("{hint}\nTechnical detail: {detail}").trim().to_string(),
+    )
+}
+
+fn status_problem(status: u16) -> (String, String) {
+    match status {
+        401 => (
+            "The server rejected the username or password (HTTP 401).".into(),
+            "Use your Nextcloud login name and an App Password (Settings → Security → Devices & sessions → Create new app password). Your normal password will not work when two-factor login is enabled.".into(),
+        ),
+        403 => (
+            "Access was forbidden (HTTP 403).".into(),
+            "The account may be temporarily locked by brute-force protection (wait a few minutes), the app password may have been revoked, or CalDAV may be blocked by the server or a reverse proxy.".into(),
+        ),
+        404 => (
+            "Nothing exists at that address (HTTP 404).".into(),
+            "Check the URL. For Nextcloud use the base address (https://cloud.example.com). The username in the path must be your Nextcloud user ID, which can differ from an email address you log in with.".into(),
+        ),
+        405 | 501 => (
+            format!("The server does not accept CalDAV requests at this address (HTTP {status})."),
+            "This URL is probably an ordinary web page rather than the CalDAV endpoint. Try the base Nextcloud address.".into(),
+        ),
+        408 | 504 => (
+            format!("The server timed out (HTTP {status})."),
+            "The server or a proxy in front of it is too slow. Try again in a moment.".into(),
+        ),
+        429 => (
+            "Too many requests (HTTP 429).".into(),
+            "The server is rate limiting you. Wait a minute and try again.".into(),
+        ),
+        500..=599 => (
+            format!("The server reported an internal error (HTTP {status})."),
+            "This is a problem on the server side. Check the Nextcloud logs or try again later.".into(),
+        ),
+        300..=399 => (
+            format!("The server redirected the request (HTTP {status}) but did not say where."),
+            "Check the address, especially http:// versus https://.".into(),
+        ),
+        _ => (format!("Unexpected response from the server (HTTP {status})."), String::new()),
+    }
+}
+
+fn net_err(e: &reqwest::Error, method: &str, url: &str) -> String {
+    let (problem, hint) = describe_reqwest_error(e);
+    dav_error(&problem, &hint, method, url, None, "")
+}
+
+fn snippet(body: &str) -> String {
+    let flat: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    flat.chars().take(200).collect()
+}
+
+fn dav_error(problem: &str, hint: &str, method: &str, url: &str, status: Option<u16>, body: &str) -> String {
+    let mut out = problem.to_string();
+    if !hint.is_empty() {
+        out.push_str(&format!("\nWhat to check: {hint}"));
+    }
+    out.push_str(&format!("\nRequest: {method} {url}"));
+    if let Some(st) = status {
+        out.push_str(&format!(" → HTTP {st}"));
+    }
+    let sn = snippet(body);
+    if !sn.is_empty() && status.map(|s| s >= 400).unwrap_or(false) {
+        out.push_str(&format!("\nServer said: {sn}"));
+    }
+    out
+}
+
+fn looks_like_html(body: &str, content_type: &str) -> bool {
+    let head = body.trim_start().chars().take(200).collect::<String>().to_lowercase();
+    content_type.to_lowercase().contains("text/html")
+        || head.starts_with("<!doctype html")
+        || head.starts_with("<html")
+}
+
+fn host_of(url: &str) -> String {
+    let after = url.split("://").nth(1).unwrap_or(url);
+    let authority = after.split('/').next().unwrap_or("");
+    authority.rsplit('@').next().unwrap_or("").split(':').next().unwrap_or("").to_lowercase()
+}
+
+struct DavResponse {
+    status: u16,
+    body: String,
+    content_type: String,
+    final_url: String,
+}
+
+/// Sends a DAV request, following redirects manually so the HTTP method and
+/// credentials survive (and are never sent to a different host).
+async fn dav_send(
+    client: &reqwest::Client,
+    method: &Method,
+    url: &str,
+    username: &str,
+    password: &str,
+    depth: &str,
+    body: &'static str,
+) -> Result<DavResponse, String> {
+    let mut current = url.to_string();
+    for _ in 0..6 {
+        let resp = client
+            .request(method.clone(), &current)
+            .basic_auth(username, Some(password))
+            .header("Depth", depth)
+            .header("Content-Type", "application/xml; charset=utf-8")
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| {
+                let (problem, hint) = describe_reqwest_error(&e);
+                dav_error(&problem, &hint, method.as_str(), &current, None, "")
+            })?;
+
+        let status = resp.status();
+        if status.is_redirection() {
+            if let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok()) {
+                let next = resolve_href(&current, loc);
+                if host_of(&next) != host_of(&current) {
+                    return Err(dav_error(
+                        &format!("The server redirected to a different host ({}).", host_of(&next)),
+                        &format!("Credentials are not sent to another server. If that is the right server, enter this address instead: {next}"),
+                        method.as_str(),
+                        &current,
+                        Some(status.as_u16()),
+                        "",
+                    ));
+                }
+                current = next;
+                continue;
+            }
+        }
+
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let text = resp.text().await.map_err(|e| {
+            let (problem, hint) = describe_reqwest_error(&e);
+            dav_error(&problem, &hint, method.as_str(), &current, Some(status.as_u16()), "")
+        })?;
+        return Ok(DavResponse {
+            status: status.as_u16(),
+            body: text,
+            content_type,
+            final_url: current,
+        });
+    }
+    Err(dav_error(
+        "The server redirected more than 5 times.",
+        "The address keeps redirecting. Check it, especially http:// versus https://.",
+        method.as_str(),
+        url,
+        None,
+        "",
+    ))
+}
+
 pub async fn discover_caldav_calendars(
     server_url: &str,
     username: &str,
     password: &str,
 ) -> Result<Vec<DiscoveredCaldavCalendar>, String> {
+    if !(server_url.trim().starts_with("http://") || server_url.trim().starts_with("https://")) {
+        return Err(
+            "The server address must start with https:// (or http://).\nWhat to check: enter something like https://cloud.example.com"
+                .to_string(),
+        );
+    }
+
     let client = reqwest::Client::builder()
         .user_agent("Valdav/0.1 (CalDAV)")
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|e| e.to_string())?;
 
     let home_url = resolve_nextcloud_home_url(server_url, username);
     let propfind = Method::from_bytes(b"PROPFIND").map_err(|e| e.to_string())?;
 
-    let resp = client
-        .request(propfind.clone(), &home_url)
-        .basic_auth(username, Some(password))
-        .header("Depth", "1")
-        .header("Content-Type", "application/xml; charset=utf-8")
-        .body(DISCOVER_PROPFIND_XML)
-        .send()
-        .await
-        .map_err(|e| format!("Network error connecting to CalDAV server: {e}"))?;
+    let res = dav_send(&client, &propfind, &home_url, username, password, "1", DISCOVER_PROPFIND_XML).await?;
 
-    let status = resp.status();
-    let text = resp.text().await.map_err(|e| e.to_string())?;
-    if status.as_u16() == 401 || status.as_u16() == 403 {
-        return Err(format!(
-            "Authentication failed (HTTP {}). Check your Nextcloud username and App Password.",
-            status.as_u16()
-        ));
+    if !(200..300).contains(&res.status) {
+        let (problem, hint) = status_problem(res.status);
+        return Err(dav_error(&problem, &hint, "PROPFIND", &res.final_url, Some(res.status), &res.body));
     }
-    if !status.is_success() {
-        return Err(format!(
-            "CalDAV discovery failed (HTTP {}): {}",
-            status.as_u16(),
-            text.chars().take(180).collect::<String>()
+    if looks_like_html(&res.body, &res.content_type) {
+        return Err(dav_error(
+            "The server answered with a web page instead of CalDAV data.",
+            "The address is probably not the CalDAV endpoint, or a login / proxy page is intercepting the request. Try the base Nextcloud address.",
+            "PROPFIND",
+            &res.final_url,
+            Some(res.status),
+            "",
         ));
     }
 
-    let found = parse_calendars_xml(&text, &home_url);
+    let found = parse_calendars_xml(&res.body, &res.final_url);
     if !found.is_empty() {
         return Ok(found);
     }
 
     // Fallback: user may have pasted a single calendar collection URL directly
-    let resp0 = client
-        .request(propfind, &home_url)
-        .basic_auth(username, Some(password))
-        .header("Depth", "0")
-        .header("Content-Type", "application/xml; charset=utf-8")
-        .body(DISCOVER_PROPFIND_XML)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if resp0.status().is_success() {
-        let text0 = resp0.text().await.map_err(|e| e.to_string())?;
-        return Ok(parse_calendars_xml(&text0, &home_url));
+    let single = dav_send(&client, &propfind, &res.final_url, username, password, "0", DISCOVER_PROPFIND_XML).await?;
+    if (200..300).contains(&single.status) {
+        let found0 = parse_calendars_xml(&single.body, &single.final_url);
+        if !found0.is_empty() {
+            return Ok(found0);
+        }
     }
 
-    Ok(Vec::new())
+    let n = split_xml_blocks(&res.body, "response").len();
+    let detail = if n == 0 {
+        format!("The reply was not CalDAV XML. Start of reply: {}", snippet(&res.body))
+    } else {
+        format!("The server listed {n} resources there, but none of them are calendars.")
+    };
+    Err(dav_error(
+        "Connected and signed in, but no calendars were found.",
+        &format!("{detail} Make sure the address points at your Nextcloud server (or your calendar-home / a single calendar), and that this account has at least one calendar."),
+        "PROPFIND",
+        &res.final_url,
+        Some(res.status),
+        "",
+    ))
 }
 
 pub struct CaldavSyncOutcome {
@@ -377,7 +595,7 @@ pub async fn sync_caldav_calendar(
             if let Some(ref etag) = reference.etag {
                 req = req.header("If-Match", format!("\"{etag}\""));
             }
-            let resp = req.send().await.map_err(|e| e.to_string())?;
+            let resp = req.send().await.map_err(|e| net_err(&e, "DELETE", &url))?;
             if resp.status().as_u16() == 412 {
                 let _ = client
                     .delete(&url)
@@ -428,7 +646,7 @@ pub async fn sync_caldav_calendar(
             req = req.header("If-Match", format!("\"{etag}\""));
         }
 
-        let mut resp = req.send().await.map_err(|e| e.to_string())?;
+        let mut resp = req.send().await.map_err(|e| net_err(&e, "PUT", &resource_url))?;
         if resp.status().as_u16() == 412 && reference.etag.is_some() {
             resp = client
                 .put(&resource_url)
@@ -437,16 +655,20 @@ pub async fn sync_caldav_calendar(
                 .body(payload)
                 .send()
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| net_err(&e, "PUT", &resource_url))?;
         }
 
         if !resp.status().is_success() {
             let st = resp.status().as_u16();
             let err_text = resp.text().await.unwrap_or_default();
-            return Err(format!(
-                "Failed to push \"{}\" to Nextcloud (HTTP {st}): {}",
-                master.summary,
-                err_text.chars().take(140).collect::<String>()
+            let (problem, hint) = status_problem(st);
+            return Err(dav_error(
+                &format!("Could not upload \"{}\" to the server. {problem}", master.summary),
+                &hint,
+                "PUT",
+                &resource_url,
+                Some(st),
+                &err_text,
             ));
         }
 
@@ -479,22 +701,16 @@ pub async fn sync_caldav_calendar(
         .body(CALENDAR_QUERY_XML)
         .send()
         .await
-        .map_err(|e| format!("Network error syncing Nextcloud calendar: {e}"))?;
+        .map_err(|e| {
+            let (problem, hint) = describe_reqwest_error(&e);
+            dav_error(&problem, &hint, "REPORT", &collection_url, None, "")
+        })?;
 
     let status = report_resp.status();
     let report_xml = report_resp.text().await.map_err(|e| e.to_string())?;
-    if status.as_u16() == 401 || status.as_u16() == 403 {
-        return Err(format!(
-            "Nextcloud authentication failed (HTTP {}).",
-            status.as_u16()
-        ));
-    }
     if !status.is_success() {
-        return Err(format!(
-            "Nextcloud CalDAV REPORT failed (HTTP {}): {}",
-            status.as_u16(),
-            report_xml.chars().take(180).collect::<String>()
-        ));
+        let (problem, hint) = status_problem(status.as_u16());
+        return Err(dav_error(&problem, &hint, "REPORT", &collection_url, Some(status.as_u16()), &report_xml));
     }
 
     let mut pulled_items: Vec<CalItem> = Vec::new();

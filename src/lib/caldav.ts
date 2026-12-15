@@ -152,7 +152,13 @@ async function caldavRequest(
   password: string,
   headers: Record<string, string> = {},
   body?: string
-): Promise<{ status: number; etag: string | null; text: string }> {
+): Promise<{
+  status: number;
+  etag: string | null;
+  text: string;
+  contentType: string;
+  location: string | null;
+}> {
   const auth = basicAuthHeader(username, password);
   const useDevProxy = import.meta.env.DEV;
 
@@ -182,7 +188,17 @@ async function caldavRequest(
 
   const text = await resp.text();
   const etag = resp.headers.get("etag")?.replace(/^"|"$/g, "") ?? null;
-  return { status: resp.status, etag, text };
+  if (useDevProxy && resp.headers.get("x-proxy-error")) {
+    throw new Error(describeNetworkError(text, method, targetUrl));
+  }
+  const upstream = Number(resp.headers.get("x-upstream-status")) || resp.status;
+  return {
+    status: upstream,
+    etag,
+    text,
+    contentType: resp.headers.get("content-type") ?? "",
+    location: resp.headers.get("x-upstream-location"),
+  };
 }
 
 const DISCOVER_PROPFIND_XML = `<?xml version="1.0" encoding="utf-8"?>
@@ -207,54 +223,138 @@ const CALENDAR_QUERY_XML = `<?xml version="1.0" encoding="utf-8"?>
   </c:filter>
 </c:calendar-query>`;
 
+export function describeNetworkError(detail: string, method: string, url: string): string {
+  const l = detail.toLowerCase();
+  let problem = "The request could not be completed.";
+  let hint = "";
+  if (l.includes("enotfound") || l.includes("getaddrinfo") || l.includes("dns")) {
+    problem = "That server address could not be found.";
+    hint = "Check the spelling of the host name, and that this machine can reach it.";
+  } else if (l.includes("econnrefused") || l.includes("ehostunreach") || l.includes("enetunreach")) {
+    problem = "Could not connect to the server.";
+    hint = "The server may be down, the port may be wrong, or a firewall/VPN is blocking it.";
+  } else if (l.includes("timeout") || l.includes("etimedout")) {
+    problem = "The server did not respond in time.";
+    hint = "Check the address and your connection.";
+  } else if (l.includes("cert") || l.includes("ssl") || l.includes("tls")) {
+    problem = "A secure (TLS/SSL) connection could not be established.";
+    hint = "The certificate may be self-signed, expired, or for a different hostname.";
+  } else if (l.includes("invalid url")) {
+    problem = "That is not a valid URL.";
+    hint = "Start with https:// and double-check the address.";
+  }
+  return `${problem}${hint ? `\nWhat to check: ${hint}` : ""}\nRequest: ${method} ${url}\nTechnical detail: ${detail}`;
+}
+
+export function describeHttpError(
+  status: number,
+  method: string,
+  url: string,
+  body = ""
+): string {
+  const table: Record<number, [string, string]> = {
+    401: [
+      "The server rejected the username or password (HTTP 401).",
+      "Use your Nextcloud login name and an App Password (Settings → Security → Devices & sessions). Your normal password will not work when two-factor login is enabled.",
+    ],
+    403: [
+      "Access was forbidden (HTTP 403).",
+      "The account may be locked by brute-force protection (wait a few minutes), the app password may be revoked, or CalDAV may be blocked by the server or a reverse proxy.",
+    ],
+    404: [
+      "Nothing exists at that address (HTTP 404).",
+      "Check the URL. For Nextcloud use the base address (https://cloud.example.com). The username in the path must be your Nextcloud user ID, which can differ from an email login.",
+    ],
+    405: [
+      "The server does not accept CalDAV requests at this address (HTTP 405).",
+      "This URL is probably an ordinary web page. Try the base Nextcloud address.",
+    ],
+    429: ["Too many requests (HTTP 429).", "Wait a minute and try again."],
+  };
+  const [problem, hint] =
+    table[status] ??
+    (status >= 500
+      ? [`The server reported an internal error (HTTP ${status}).`, "This is a problem on the server side. Check its logs or try again later."]
+      : [`Unexpected response from the server (HTTP ${status}).`, ""]);
+  const snippet = body.replace(/\s+/g, " ").trim().slice(0, 200);
+  return `${problem}${hint ? `\nWhat to check: ${hint}` : ""}\nRequest: ${method} ${url} → HTTP ${status}${
+    snippet && status >= 400 ? `\nServer said: ${snippet}` : ""
+  }`;
+}
+
+/** Sends a DAV request following redirects manually (same host only). */
+async function caldavRequestFollow(
+  url: string,
+  method: string,
+  username: string,
+  password: string,
+  headers: Record<string, string>,
+  body?: string
+) {
+  let current = url;
+  for (let i = 0; i < 6; i++) {
+    const res = await caldavRequest(current, method, username, password, headers, body);
+    if (res.status >= 300 && res.status < 400 && res.location) {
+      const next = new URL(res.location, current).toString();
+      if (new URL(next).hostname !== new URL(current).hostname) {
+        throw new Error(
+          `The server redirected to a different host (${new URL(next).hostname}).\nWhat to check: credentials are not sent to another server. If that is the right server, enter this address instead: ${next}\nRequest: ${method} ${current} → HTTP ${res.status}`
+        );
+      }
+      current = next;
+      continue;
+    }
+    return { ...res, finalUrl: current };
+  }
+  throw new Error(
+    `The server redirected more than 5 times.\nWhat to check: the address keeps redirecting; check http:// versus https://.\nRequest: ${method} ${url}`
+  );
+}
+
 export async function discoverCaldavCalendarsBrowser(
   serverUrl: string,
   username: string,
   password: string
 ): Promise<DiscoveredCaldavCalendar[]> {
+  if (!/^https?:\/\//i.test(serverUrl.trim())) {
+    throw new Error(
+      "The server address must start with https:// (or http://).\nWhat to check: enter something like https://cloud.example.com"
+    );
+  }
   const homeUrl = resolveNextcloudCalendarHomeUrl(serverUrl, username);
-  const res = await caldavRequest(
-    homeUrl,
-    "PROPFIND",
-    username,
-    password,
-    {
-      Depth: "1",
-      "Content-Type": "application/xml; charset=utf-8",
-    },
-    DISCOVER_PROPFIND_XML
-  );
+  const hdr = (depth: string) => ({
+    Depth: depth,
+    "Content-Type": "application/xml; charset=utf-8",
+  });
 
-  if (res.status === 401 || res.status === 403) {
-    throw new Error(
-      `Authentication failed (HTTP ${res.status}). Check your Nextcloud username and App Password.`
-    );
-  }
+  const res = await caldavRequestFollow(homeUrl, "PROPFIND", username, password, hdr("1"), DISCOVER_PROPFIND_XML);
   if (res.status < 200 || res.status >= 300) {
+    throw new Error(describeHttpError(res.status, "PROPFIND", res.finalUrl, res.text));
+  }
+  if (/text\/html/i.test(res.contentType) || /^\s*<(!doctype html|html)/i.test(res.text)) {
     throw new Error(
-      `CalDAV discovery failed (HTTP ${res.status}): ${res.text.slice(0, 180)}`
+      `The server answered with a web page instead of CalDAV data.\nWhat to check: the address is probably not the CalDAV endpoint, or a login/proxy page is intercepting the request. Try the base Nextcloud address.\nRequest: PROPFIND ${res.finalUrl} → HTTP ${res.status}`
     );
   }
 
-  const found = parseMultistatusCalendars(res.text, homeUrl);
-  if (found.length === 0) {
-    // Fallback: user may have pasted a direct single calendar collection URL
-    const selfRes = await caldavRequest(
-      homeUrl,
-      "PROPFIND",
-      username,
-      password,
-      {
-        Depth: "0",
-        "Content-Type": "application/xml; charset=utf-8",
-      },
-      DISCOVER_PROPFIND_XML
-    );
-    if (selfRes.status >= 200 && selfRes.status < 300) {
-      return parseMultistatusCalendars(selfRes.text, homeUrl);
-    }
+  const found = parseMultistatusCalendars(res.text, res.finalUrl);
+  if (found.length > 0) return found;
+
+  // Fallback: user may have pasted a single calendar collection URL
+  const single = await caldavRequestFollow(res.finalUrl, "PROPFIND", username, password, hdr("0"), DISCOVER_PROPFIND_XML);
+  if (single.status >= 200 && single.status < 300) {
+    const f0 = parseMultistatusCalendars(single.text, single.finalUrl);
+    if (f0.length > 0) return f0;
   }
-  return found;
+
+  const n = splitResponses(res.text).length;
+  const detail =
+    n === 0
+      ? `The reply was not CalDAV XML. Start of reply: ${res.text.replace(/\s+/g, " ").trim().slice(0, 200)}`
+      : `The server listed ${n} resources there, but none of them are calendars.`;
+  throw new Error(
+    `Connected and signed in, but no calendars were found.\nWhat to check: ${detail} Make sure the address points at your Nextcloud server (or your calendar home / a single calendar) and that this account has at least one calendar.\nRequest: PROPFIND ${res.finalUrl} → HTTP ${res.status}`
+  );
 }
 
 export interface BrowserCaldavSyncOutcome {
@@ -347,7 +447,7 @@ export async function syncCaldavCalendarBrowser(
     }
     if (res.status < 200 || res.status >= 300) {
       throw new Error(
-        `Failed to push "${master.summary}" to Nextcloud (HTTP ${res.status}): ${res.text.slice(0, 140)}`
+        `Could not upload "${master.summary}" to the server.\n${describeHttpError(res.status, "PUT", resourceUrl, res.text)}`
       );
     }
 
@@ -368,15 +468,8 @@ export async function syncCaldavCalendarBrowser(
     { Depth: "1", "Content-Type": "application/xml; charset=utf-8" },
     CALENDAR_QUERY_XML
   );
-  if (reportRes.status === 401 || reportRes.status === 403) {
-    throw new Error(
-      `Nextcloud authentication failed (HTTP ${reportRes.status}). Check your credentials.`
-    );
-  }
   if (reportRes.status < 200 || reportRes.status >= 300) {
-    throw new Error(
-      `Nextcloud CalDAV REPORT failed (HTTP ${reportRes.status}): ${reportRes.text.slice(0, 180)}`
-    );
+    throw new Error(describeHttpError(reportRes.status, "REPORT", collectionUrl, reportRes.text));
   }
 
   const pulledItems: CalItem[] = [];

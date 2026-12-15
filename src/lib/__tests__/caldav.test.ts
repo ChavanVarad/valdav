@@ -45,3 +45,28 @@ END:VCALENDAR</c:calendar-data></d:prop></d:propstat></d:response></d:multistatu
     expect(r[0].ical).toContain("UID:a");
   });
 });
+
+import { describeHttpError, describeNetworkError } from "../caldav";
+import { errorText } from "../errors";
+
+describe("error reporting", () => {
+  it("explains common HTTP failures with next steps and the request", () => {
+    const m = describeHttpError(401, "PROPFIND", "https://c.example.com/remote.php/dav/calendars/al/");
+    expect(m).toContain("App Password");
+    expect(m).toContain("PROPFIND https://c.example.com");
+    expect(describeHttpError(404, "PROPFIND", "https://x/")).toContain("user ID");
+    expect(describeHttpError(503, "REPORT", "https://x/", "<h1>Maintenance</h1>")).toContain("Maintenance");
+  });
+
+  it("classifies network failures", () => {
+    expect(describeNetworkError("fetch failed (ENOTFOUND getaddrinfo)", "PROPFIND", "https://x/")).toContain("could not be found");
+    expect(describeNetworkError("fetch failed (ECONNREFUSED)", "PROPFIND", "https://x/")).toContain("Could not connect");
+    expect(describeNetworkError("self-signed certificate", "PROPFIND", "https://x/")).toContain("TLS");
+  });
+
+  it("keeps string errors from Tauri invoke()", () => {
+    expect(errorText("server said no", "fallback")).toBe("server said no");
+    expect(errorText(new Error("boom"), "fallback")).toBe("boom");
+    expect(errorText(undefined, "fallback")).toBe("fallback");
+  });
+});

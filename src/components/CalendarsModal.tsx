@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type { DiscoveredCaldavCalendar } from "../types";
 import { useValdav } from "../store/useValdavStore";
+import { errorText } from "../lib/errors";
 
 interface CalendarsModalProps {
   open: boolean;
@@ -98,7 +99,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
         );
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "CalDAV discovery failed.");
+      setErrorMsg(errorText(err, "CalDAV discovery failed."));
     } finally {
       setDiscovering(false);
     }
@@ -122,7 +123,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
         `Connected "${res.calendar.name}" — pulled ${res.pulled_count} items (pushed ${res.pushed_count}).`
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "CalDAV sync failed.");
+      setErrorMsg(errorText(err, "CalDAV sync failed."));
     } finally {
       setConnectingUrl(null);
     }
@@ -145,7 +146,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
         `Subscribed "${res.calendar.name}" — imported ${res.imported_count} items.`
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to sync feed.");
+      setErrorMsg(errorText(err, "Failed to sync feed."));
     } finally {
       setAddingFeed(false);
     }
@@ -166,7 +167,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
         );
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Sync failed.");
+      setErrorMsg(errorText(err, "Sync failed."));
     }
   };
 
@@ -181,7 +182,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
       setStatusMsg(`Imported ${count} items from ${file.name}.`);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : "Failed to import .ics file."
+        errorText(err, "Failed to import .ics file.")
       );
     } finally {
       e.target.value = "";
@@ -238,7 +239,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
           {errorMsg && (
             <div className="flex items-start gap-2 rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger">
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{errorMsg}</span>
+              <span className="min-w-0 break-words whitespace-pre-line select-text">{errorMsg}</span>
             </div>
           )}
 
@@ -287,7 +288,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                         {cal.source_type !== "local" && (
                           <p className="truncate text-[11px] text-ink-faint">
                             {cal.last_error
-                              ? `Error: ${cal.last_error}`
+                              ? `Error: ${cal.last_error.split("\n")[0]}`
                               : cal.last_synced_at
                                 ? `Last synced ${new Date(cal.last_synced_at).toLocaleString()}`
                                 : "Not synced yet"}

@@ -92,9 +92,16 @@ function devProxyPlugin(): Plugin {
             method,
             headers: forwardHeaders,
             body: hasBody ? new Uint8Array(bodyBuf) : undefined,
+            redirect: "manual",
           });
 
-          res.statusCode = upstream.status;
+          // Report the real status in a header; 3xx is rewritten to 299 so the
+          // browser does not follow the redirect itself (and lose method/auth).
+          res.setHeader("X-Upstream-Status", String(upstream.status));
+          const loc = upstream.headers.get("location");
+          if (loc) res.setHeader("X-Upstream-Location", loc);
+          res.statusCode =
+            upstream.status >= 300 && upstream.status < 400 ? 299 : upstream.status;
           const etag = upstream.headers.get("etag");
           if (etag) res.setHeader("ETag", etag);
           const ct = upstream.headers.get("content-type");
@@ -103,8 +110,11 @@ function devProxyPlugin(): Plugin {
           const text = await upstream.text();
           res.end(text);
         } catch (err) {
+          const e = err as Error & { cause?: { code?: string; message?: string } };
+          const cause = e.cause ? ` (${e.cause.code ?? ""} ${e.cause.message ?? ""})`.trim() : "";
           res.statusCode = 502;
-          res.end(err instanceof Error ? err.message : "CalDAV proxy error");
+          res.setHeader("X-Proxy-Error", "1");
+          res.end(`${e.message ?? "CalDAV proxy error"} ${cause}`.trim());
         }
       });
     },
