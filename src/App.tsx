@@ -338,11 +338,11 @@ function AppShell() {
                   key={id}
                   type="button"
                   onClick={() => handleSelectTab(id)}
-                  className={`flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[11px] font-medium transition ${
+                  className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-2 text-xs font-medium transition ${
                     active ? "text-accent" : "text-ink-muted"
                   }`}
                 >
-                  <Icon className={`h-5 w-5 ${active ? "stroke-[2.25]" : ""}`} />
+                  <Icon className={`h-6 w-6 ${active ? "stroke-[2.25]" : ""}`} />
                   <span>{label}</span>
                 </button>
               );

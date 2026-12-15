@@ -262,7 +262,7 @@ export function TasksView({ onEditItem }: TasksViewProps) {
                 <button
                   type="button"
                   onClick={() => toggleTodo(todo)}
-                  className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition ${
+                  className={`mt-0.5 hit flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition ${
                     done
                       ? "border-todo bg-todo text-white"
                       : "border-border-strong bg-bg hover:border-todo"

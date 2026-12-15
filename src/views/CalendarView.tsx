@@ -446,13 +446,13 @@ export function CalendarView({
                       <button
                         type="button"
                         onClick={() => toggleEventCheck(occ, false)}
-                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                        className={`hit flex h-6 w-6 shrink-0 items-center justify-center rounded-md border ${
                           checked
                             ? "border-event bg-event text-white"
                             : "border-border-strong bg-bg"
                         }`}
                       >
-                        {checked && <Check className="h-3 w-3 stroke-[2.5]" />}
+                        {checked && <Check className="h-4 w-4 stroke-[2.5]" />}
                       </button>
                       <button
                         type="button"
@@ -503,13 +503,13 @@ export function CalendarView({
                       <button
                         type="button"
                         onClick={() => toggleTodo(t)}
-                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
+                        className={`hit flex h-6 w-6 shrink-0 items-center justify-center rounded-md border ${
                           done
                             ? "border-todo bg-todo text-white"
                             : "border-border-strong bg-bg"
                         }`}
                       >
-                        {done && <Check className="h-3 w-3 stroke-[2.5]" />}
+                        {done && <Check className="h-4 w-4 stroke-[2.5]" />}
                       </button>
                       <button
                         type="button"

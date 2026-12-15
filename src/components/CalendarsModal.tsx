@@ -259,7 +259,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                 return (
                   <div
                     key={cal.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-border bg-bg/70 px-3.5 py-2.5"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-bg/70 px-3.5 py-2.5"
                   >
                     <div className="flex min-w-0 items-center gap-3">
                       <span
@@ -566,7 +566,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                             key={sw}
                             type="button"
                             onClick={() => setColor(sw)}
-                            className={`h-5 w-5 rounded-full transition ${
+                            className={`hit h-7 w-7 rounded-full transition ${
                               color === sw
                                 ? "ring-2 ring-ink ring-offset-2 ring-offset-surface"
                                 : ""
