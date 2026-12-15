@@ -1,0 +1,22 @@
+[package]
+name = "valdav"
+version = "0.1.0"
+description = "Local-first Tauri v2 calendar, tasks, and markdown journal app built on RFC 5545"
+authors = ["Valdav"]
+edition = "2021"
+
+[lib]
+name = "valdav_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
