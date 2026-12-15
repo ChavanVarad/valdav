@@ -19,6 +19,7 @@ import {
   todayKey,
 } from "../lib/dates";
 import { useValdav } from "../store/useValdavStore";
+import { errorText } from "../lib/errors";
 
 interface ItemModalProps {
   open: boolean;
@@ -46,7 +47,8 @@ export function ItemModal({
   onClose,
   onOpenInNotes,
 }: ItemModalProps) {
-  const { calendars, resolveTargetCalendarId, saveItem, deleteItem } = useValdav();
+  const { calendars, resolveTargetCalendarId, pickableCalendars, saveItem, deleteItem, moveItem } =
+    useValdav();
   const isEditing = Boolean(editItem && !editItem._virtual);
   const calendar = editItem
     ? calendars.find((c) => c.id === editItem.calendar_id)
@@ -70,6 +72,7 @@ export function ItemModal({
   const [rrule, setRrule] = useState("");
   const [categoriesText, setCategoriesText] = useState("");
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -145,6 +148,7 @@ export function ItemModal({
     e.preventDefault();
     if (isReadOnly) return;
     setSaving(true);
+    setSaveError(null);
     try {
       const nowIso = new Date().toISOString();
       const categories = categoriesText
@@ -221,10 +225,15 @@ export function ItemModal({
       };
 
       const saved = await saveItem(item);
+      if (isEditing && editItem && calendarId && calendarId !== editItem.calendar_id) {
+        await moveItem(saved.uid, calendarId);
+      }
       onClose();
       if (kind === "VJOURNAL" && !isEditing && onOpenInNotes) {
         onOpenInNotes(saved);
       }
+    } catch (err) {
+      setSaveError(errorText(err, "Could not save."));
     } finally {
       setSaving(false);
     }
@@ -335,37 +344,29 @@ export function ItemModal({
             />
           </div>
 
-          {!isEditing &&
-            calendars.filter(
-              (c) =>
-                !c.read_only &&
-                (c.supported_components.length === 0 ||
-                  c.supported_components.includes(kind))
-            ).length > 1 && (
-              <div>
-                <label className="mb-1.5 block text-sm font-medium sm:text-xs text-ink-muted">
-                  Calendar
-                </label>
-                <select
-                  value={calendarId}
-                  onChange={(e) => setCalendarId(e.target.value)}
-                  className="w-full rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink focus:border-accent focus:outline-none"
-                >
-                  {calendars
-                    .filter(
-                      (c) =>
-                        !c.read_only &&
-                        (c.supported_components.length === 0 ||
-                          c.supported_components.includes(kind))
-                    )
-                    .map((c) => (
+          {!isReadOnly &&
+            (() => {
+              const options = pickableCalendars(kind, editItem?.calendar_id);
+              if (options.length <= 1) return null;
+              return (
+                <div>
+                  <label className="mb-1.5 block text-sm font-medium text-ink-muted sm:text-xs">
+                    Calendar{isEditing ? " (change to move)" : ""}
+                  </label>
+                  <select
+                    value={calendarId}
+                    onChange={(e) => setCalendarId(e.target.value)}
+                    className="w-full rounded-lg border border-border bg-bg px-3.5 py-3 text-base text-ink focus:border-accent focus:outline-none sm:px-3 sm:py-2 sm:text-sm"
+                  >
+                    {options.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.name} ({c.source_type === "caldav" ? "CalDAV" : "Local"})
+                        {c.name} ({c.source_type === "caldav" ? "Server" : "This device"})
                       </option>
                     ))}
-                </select>
-              </div>
-            )}
+                  </select>
+                </div>
+              );
+            })()}
 
           {/* VEVENT fields */}
           {kind === "VEVENT" && (
@@ -600,6 +601,12 @@ export function ItemModal({
               className="w-full resize-y rounded-lg border border-border bg-bg px-3.5 py-3 text-base sm:px-3 sm:py-2 sm:text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none"
             />
           </div>
+
+          {saveError && (
+            <p className="rounded-lg bg-danger-soft px-3 py-2 text-sm whitespace-pre-line text-danger">
+              {saveError}
+            </p>
+          )}
 
           {/* Footer actions */}
           <div className="sticky bottom-0 z-10 -mx-5 -mb-5 flex items-center justify-between gap-2 border-t border-border bg-surface px-5 py-3 pb-[max(env(safe-area-inset-bottom),0.75rem)]">

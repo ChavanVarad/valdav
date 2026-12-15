@@ -4,6 +4,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import type {
@@ -24,6 +25,7 @@ import {
   resolveEventChecked,
 } from "../lib/dates";
 import { storage } from "../lib/storage";
+import { errorText } from "../lib/errors";
 
 export type SyncAnyResult =
   | ({ type: "ics_feed" } & SyncFeedResult)
@@ -71,6 +73,13 @@ interface ValdavContextValue {
   importIcsText: (icsText: string, calendarId?: string) => Promise<number>;
   exportIcsText: (calendarId?: string) => Promise<string>;
   refreshAll: () => Promise<void>;
+  renameCalendar: (calendarId: string, name: string) => Promise<{ remoteError?: string }>;
+  moveItem: (uid: string, targetCalendarId: string) => Promise<void>;
+  moveAllLocalItems: (targetCalendarId: string) => Promise<{ moved: number; failed: number }>;
+  countMovableLocalItems: (targetCalendarId: string) => number;
+  /** Writable calendars that accept `kind`; the hidden local calendar is excluded unless it is `currentId`. */
+  pickableCalendars: (kind: ComponentKind, currentId?: string) => Calendar[];
+  localHidden: boolean;
 }
 
 const DEFAULT_CAL_STORAGE_KEY = "valdav:defaultCalendarId";
@@ -130,6 +139,39 @@ export function ValdavProvider({ children }: { children: React.ReactNode }) {
     };
   }, [refreshAll]);
 
+  // ---- Upload shortly after edits (debounced per calendar) -------------------
+  const calendarsRef = useRef<Calendar[]>([]);
+  calendarsRef.current = calendars;
+  const itemsRef = useRef<CalItem[]>([]);
+  itemsRef.current = items;
+  const syncingRef = useRef<Record<string, boolean>>({});
+  const autoTimers = useRef<Record<string, number>>({});
+  const syncCalendarRef = useRef<(id: string) => Promise<unknown>>(async () => undefined);
+
+  const scheduleAutoSync = useCallback((calendarId: string) => {
+    const cal = calendarsRef.current.find((c) => c.id === calendarId);
+    if (!cal || cal.source_type !== "caldav" || !cal.enabled) return;
+    window.clearTimeout(autoTimers.current[calendarId]);
+    const run = () => {
+      if (syncingRef.current[calendarId]) {
+        // a sync is already running: try again once it finishes
+        autoTimers.current[calendarId] = window.setTimeout(run, 3000);
+        return;
+      }
+      syncCalendarRef.current(calendarId).catch(() => {
+        /* the error is stored on the calendar (last_error) and shown in Calendars */
+      });
+    };
+    autoTimers.current[calendarId] = window.setTimeout(run, 3000);
+  }, []);
+
+  useEffect(
+    () => () => {
+      Object.values(autoTimers.current).forEach((t) => window.clearTimeout(t));
+    },
+    []
+  );
+
   // Ensure defaultCalendarId points to an existing writable calendar
   const effectiveDefaultCalendarId = useMemo(() => {
     const found = calendars.find(
@@ -176,13 +218,19 @@ export function ValdavProvider({ children }: { children: React.ReactNode }) {
       }
       return [...prev, saved];
     });
+    scheduleAutoSync(saved.calendar_id);
     return saved;
-  }, []);
+  }, [scheduleAutoSync]);
 
-  const deleteItem = useCallback(async (uid: string) => {
-    await storage.deleteItem(uid);
-    setItems((prev) => prev.filter((x) => x.uid !== uid));
-  }, []);
+  const deleteItem = useCallback(
+    async (uid: string) => {
+      const calId = itemsRef.current.find((x) => x.uid === uid)?.calendar_id;
+      await storage.deleteItem(uid);
+      setItems((prev) => prev.filter((x) => x.uid !== uid));
+      if (calId) scheduleAutoSync(calId);
+    },
+    [scheduleAutoSync]
+  );
 
   const toggleTodo = useCallback(
     async (item: CalItem) => {
@@ -253,6 +301,7 @@ export function ValdavProvider({ children }: { children: React.ReactNode }) {
   const syncCalendar = useCallback(
     async (calendarId: string): Promise<SyncAnyResult> => {
       const cal = calendars.find((c) => c.id === calendarId);
+      syncingRef.current[calendarId] = true;
       setSyncingIds((prev) => ({ ...prev, [calendarId]: true }));
       try {
         if (cal?.source_type === "caldav") {
@@ -267,11 +316,13 @@ export function ValdavProvider({ children }: { children: React.ReactNode }) {
         await refreshAll();
         throw err;
       } finally {
+        syncingRef.current[calendarId] = false;
         setSyncingIds((prev) => ({ ...prev, [calendarId]: false }));
       }
     },
     [calendars, refreshAll]
   );
+  syncCalendarRef.current = syncCalendar;
 
   const addIcsFeedCalendar = useCallback(
     async (input: { name: string; feedUrl: string; color: string }) => {
@@ -422,6 +473,99 @@ export function ValdavProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const renameCalendar = useCallback(
+    async (calendarId: string, name: string): Promise<{ remoteError?: string }> => {
+      const cal = calendars.find((c) => c.id === calendarId);
+      const trimmed = name.trim();
+      if (!cal) throw new Error("Calendar not found.");
+      if (!trimmed) throw new Error("Calendar name cannot be empty.");
+      // Local rename always succeeds (local-first)
+      const updated = await storage.upsertCalendar({ ...cal, name: trimmed });
+      setCalendars((prev) => prev.map((c) => (c.id === calendarId ? updated : c)));
+      if (cal.source_type !== "caldav") return {};
+      try {
+        await storage.renameCaldavCalendar(calendarId, trimmed);
+        return {};
+      } catch (err) {
+        return { remoteError: errorText(err, "The server did not accept the new name.") };
+      }
+    },
+    [calendars]
+  );
+
+  const moveItem = useCallback(
+    async (uid: string, targetCalendarId: string) => {
+      const sourceId = itemsRef.current.find((x) => x.uid === uid)?.calendar_id;
+      await storage.moveItem(uid, targetCalendarId);
+      await refreshAll();
+      if (sourceId) scheduleAutoSync(sourceId);
+      scheduleAutoSync(targetCalendarId);
+    },
+    [refreshAll, scheduleAutoSync]
+  );
+
+  const movableLocalUids = useCallback(
+    (targetCalendarId: string): string[] => {
+      const target = calendars.find((c) => c.id === targetCalendarId);
+      if (!target || target.read_only) return [];
+      const seen = new Set<string>();
+      for (const i of items) {
+        if (i.calendar_id !== DEFAULT_CALENDAR_ID) continue;
+        if (
+          target.supported_components.length > 0 &&
+          !target.supported_components.includes(i.kind)
+        )
+          continue;
+        seen.add(i.uid);
+      }
+      return Array.from(seen);
+    },
+    [calendars, items]
+  );
+
+  const countMovableLocalItems = useCallback(
+    (targetCalendarId: string) => movableLocalUids(targetCalendarId).length,
+    [movableLocalUids]
+  );
+
+  const moveAllLocalItems = useCallback(
+    async (targetCalendarId: string) => {
+      let moved = 0;
+      let failed = 0;
+      for (const uid of movableLocalUids(targetCalendarId)) {
+        try {
+          await storage.moveItem(uid, targetCalendarId);
+          moved++;
+        } catch {
+          failed++;
+        }
+      }
+      await refreshAll();
+      if (moved > 0) scheduleAutoSync(targetCalendarId);
+      return { moved, failed };
+    },
+    [movableLocalUids, refreshAll, scheduleAutoSync]
+  );
+
+  // The local calendar stays as an offline fallback but is hidden once a server
+  // calendar is the default and nothing is stored in it.
+  const localHidden = useMemo(() => {
+    const def = calendars.find((c) => c.id === effectiveDefaultCalendarId);
+    if (!def || def.id === DEFAULT_CALENDAR_ID || def.source_type !== "caldav") return false;
+    return !items.some((i) => i.calendar_id === DEFAULT_CALENDAR_ID);
+  }, [calendars, items, effectiveDefaultCalendarId]);
+
+  const pickableCalendars = useCallback(
+    (kind: ComponentKind, currentId?: string): Calendar[] =>
+      calendars.filter(
+        (c) =>
+          !c.read_only &&
+          (c.supported_components.length === 0 || c.supported_components.includes(kind)) &&
+          (c.id !== DEFAULT_CALENDAR_ID || !localHidden || c.id === currentId)
+      ),
+    [calendars, localHidden]
+  );
+
   const value = useMemo<ValdavContextValue>(
     () => ({
       calendars,
@@ -449,6 +593,12 @@ export function ValdavProvider({ children }: { children: React.ReactNode }) {
       importIcsText,
       exportIcsText,
       refreshAll,
+      renameCalendar,
+      moveItem,
+      moveAllLocalItems,
+      countMovableLocalItems,
+      pickableCalendars,
+      localHidden,
     }),
     [
       calendars,
@@ -476,6 +626,12 @@ export function ValdavProvider({ children }: { children: React.ReactNode }) {
       importIcsText,
       exportIcsText,
       refreshAll,
+      renameCalendar,
+      moveItem,
+      moveAllLocalItems,
+      countMovableLocalItems,
+      pickableCalendars,
+      localHidden,
     ]
   );
 

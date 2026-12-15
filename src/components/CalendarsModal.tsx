@@ -1,6 +1,9 @@
 import React, { useRef, useState } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
+  Pencil,
+  Save,
   Check,
   Cloud,
   Download,
@@ -15,7 +18,9 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import type { DiscoveredCaldavCalendar } from "../types";
+import type { Calendar, CaldavSyncResult, DiscoveredCaldavCalendar } from "../types";
+import { DEFAULT_CALENDAR_ID } from "../lib/dates";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { useValdav } from "../store/useValdavStore";
 import { errorText } from "../lib/errors";
 
@@ -51,7 +56,17 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
     deleteCalendar,
     importIcsText,
     exportIcsText,
+    renameCalendar,
+    moveAllLocalItems,
+    countMovableLocalItems,
+    localHidden,
   } = useValdav();
+
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [movePromptId, setMovePromptId] = useState<string | null>(null);
+  const [movingAll, setMovingAll] = useState(false);
+  const [confirmRemove, setConfirmRemove] = useState<Calendar | null>(null);
 
   const [tab, setTab] = useState<ModalTab>("nextcloud");
 
@@ -105,6 +120,62 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
     }
   };
 
+  const syncSummary = (res: CaldavSyncResult): string => {
+    let msg = `pulled ${res.pulled_count}, pushed ${res.pushed_count}, deleted ${res.deleted_count}`;
+    if (res.skipped_count > 0) {
+      msg += `. ⚠ ${res.skipped_count} item(s) were NOT uploaded because this calendar does not accept ${res.skipped_kinds.join(", ")}. Move them to another calendar.`;
+    }
+    return msg;
+  };
+
+  const handleSetDefault = (cal: Calendar) => {
+    setDefaultCalendarId(cal.id);
+    if (cal.id !== DEFAULT_CALENDAR_ID && !cal.read_only) setMovePromptId(cal.id);
+  };
+
+  const handleMoveAll = async (targetId: string) => {
+    setMovingAll(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const { moved, failed } = await moveAllLocalItems(targetId);
+      setMovePromptId(null);
+      setStatusMsg(
+        `Moved ${moved} item${moved === 1 ? "" : "s"} to the server calendar; they will upload shortly.` +
+          (failed ? ` ${failed} could not be moved.` : "")
+      );
+    } catch (err) {
+      setErrorMsg(errorText(err, "Could not move items."));
+    } finally {
+      setMovingAll(false);
+    }
+  };
+
+  const startRename = (cal: Calendar) => {
+    setRenamingId(cal.id);
+    setRenameDraft(cal.name);
+  };
+
+  const submitRename = async () => {
+    if (!renamingId) return;
+    const id = renamingId;
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const res = await renameCalendar(id, renameDraft);
+      setRenamingId(null);
+      if (res.remoteError) {
+        setErrorMsg(
+          `Renamed on this device, but the server did not accept the new name.\n${res.remoteError}`
+        );
+      } else {
+        setStatusMsg(`Renamed to "${renameDraft.trim()}".`);
+      }
+    } catch (err) {
+      setErrorMsg(errorText(err, "Could not rename the calendar."));
+    }
+  };
+
   const handleConnectDiscovered = async (item: DiscoveredCaldavCalendar) => {
     setConnectingUrl(item.url);
     setErrorMsg(null);
@@ -119,9 +190,12 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
         components: item.components,
         ctag: item.ctag,
       });
-      setStatusMsg(
-        `Connected "${res.calendar.name}" — pulled ${res.pulled_count} items (pushed ${res.pushed_count}).`
-      );
+      setStatusMsg(`Connected "${res.calendar.name}" — ${syncSummary(res)}.`);
+      // First server calendar becomes the default, and offer to move local items there
+      if (defaultCalendarId === DEFAULT_CALENDAR_ID) {
+        setDefaultCalendarId(res.calendar.id);
+        setMovePromptId(res.calendar.id);
+      }
     } catch (err) {
       setErrorMsg(errorText(err, "CalDAV sync failed."));
     } finally {
@@ -158,9 +232,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
     try {
       const res = await syncCalendar(id);
       if (res.type === "caldav") {
-        setStatusMsg(
-          `Synced "${res.calendar.name}" — pulled ${res.pulled_count}, pushed ${res.pushed_count}, deleted ${res.deleted_count}.`
-        );
+        setStatusMsg(`Synced "${res.calendar.name}" — ${syncSummary(res)}.`);
       } else {
         setStatusMsg(
           `Synced "${res.calendar.name}" (${res.imported_count} items).`
@@ -243,6 +315,42 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
             </div>
           )}
 
+          {movePromptId &&
+            (() => {
+              const target = calendars.find((c) => c.id === movePromptId);
+              const n = target ? countMovableLocalItems(movePromptId) : 0;
+              if (!target || n === 0) return null;
+              return (
+                <div className="rounded-xl border border-accent/40 bg-accent-soft px-4 py-3 text-sm text-ink">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+                    <p>
+                      You have <strong>{n}</strong> item{n === 1 ? "" : "s"} stored only on this device.
+                      Move {n === 1 ? "it" : "them"} to <strong>{target.name}</strong> so{" "}
+                      {n === 1 ? "it syncs" : "they sync"} with your server?
+                    </p>
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={movingAll}
+                      onClick={() => handleMoveAll(target.id)}
+                      className="rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-60"
+                    >
+                      {movingAll ? "Moving…" : `Move ${n} item${n === 1 ? "" : "s"}`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMovePromptId(null)}
+                      className="rounded-lg px-4 py-2.5 text-sm font-medium text-ink-muted hover:bg-surface-hover"
+                    >
+                      Keep on this device
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
           {/* Connected Calendars */}
           <div>
             <div className="mb-2 flex items-center justify-between">
@@ -254,7 +362,9 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
               </span>
             </div>
             <div className="space-y-2">
-              {calendars.map((cal) => {
+              {calendars
+                .filter((c) => !(localHidden && c.id === DEFAULT_CALENDAR_ID))
+                .map((cal) => {
                 const isSyncing = Boolean(syncingIds[cal.id]);
                 const isDefault = cal.id === defaultCalendarId;
                 return (
@@ -269,9 +379,43 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                       />
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-sm font-medium text-ink">
-                            {cal.name}
-                          </span>
+                          {renamingId === cal.id ? (
+                            <form
+                              className="flex items-center gap-1"
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void submitRename();
+                              }}
+                            >
+                              <input
+                                autoFocus
+                                value={renameDraft}
+                                onChange={(e) => setRenameDraft(e.target.value)}
+                                onKeyDown={(e) => e.key === "Escape" && setRenamingId(null)}
+                                aria-label="Calendar name"
+                                className="w-44 rounded-lg border border-accent bg-bg px-2.5 py-1.5 text-sm text-ink focus:outline-none"
+                              />
+                              <button
+                                type="submit"
+                                title="Save name"
+                                className="rounded-lg p-2.5 text-accent hover:bg-accent-soft sm:p-1.5"
+                              >
+                                <Save className="h-4 w-4" />
+                              </button>
+                              <button
+                                type="button"
+                                title="Cancel"
+                                onClick={() => setRenamingId(null)}
+                                className="rounded-lg p-2.5 text-ink-muted hover:bg-surface-hover sm:p-1.5"
+                              >
+                                <X className="h-4 w-4" />
+                              </button>
+                            </form>
+                          ) : (
+                            <span className="truncate text-sm font-medium text-ink">
+                              {cal.name}
+                            </span>
+                          )}
                           <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-ink-muted uppercase">
                             {cal.source_type === "caldav"
                               ? "CalDAV"
@@ -286,9 +430,18 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                           )}
                         </div>
                         {cal.source_type !== "local" && (
-                          <p className="truncate text-[11px] text-ink-faint">
+                          <p
+                            title={cal.last_error ?? undefined}
+                            className={`line-clamp-2 text-[11px] ${
+                              cal.last_error?.startsWith("Not uploaded")
+                                ? "text-journal"
+                                : "text-ink-faint"
+                            }`}
+                          >
                             {cal.last_error
-                              ? `Error: ${cal.last_error.split("\n")[0]}`
+                              ? cal.last_error.startsWith("Not uploaded")
+                                ? `⚠ ${cal.last_error}`
+                                : `Error: ${cal.last_error.split("\n")[0]}`
                               : cal.last_synced_at
                                 ? `Last synced ${new Date(cal.last_synced_at).toLocaleString()}`
                                 : "Not synced yet"}
@@ -301,7 +454,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                       {!cal.read_only && (
                         <button
                           type="button"
-                          onClick={() => setDefaultCalendarId(cal.id)}
+                          onClick={() => handleSetDefault(cal)}
                           title={
                             isDefault
                               ? "Default calendar for new items"
@@ -316,6 +469,16 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                           <Star
                             className={`h-3.5 w-3.5 ${isDefault ? "fill-current" : ""}`}
                           />
+                        </button>
+                      )}
+                      {cal.source_type !== "ics_feed" && (
+                        <button
+                          type="button"
+                          onClick={() => startRename(cal)}
+                          title="Rename calendar"
+                          className="rounded-lg p-3 sm:p-1.5 text-ink-muted hover:bg-surface-hover hover:text-ink"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
                         </button>
                       )}
                       {cal.source_type !== "local" && (
@@ -346,7 +509,7 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                       {cal.source_type !== "local" && (
                         <button
                           type="button"
-                          onClick={() => deleteCalendar(cal.id)}
+                          onClick={() => setConfirmRemove(cal)}
                           title="Remove calendar"
                           className="rounded-lg p-3 sm:p-1.5 text-ink-muted hover:bg-danger-soft hover:text-danger"
                         >
@@ -357,6 +520,12 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
                   </div>
                 );
               })}
+              {localHidden && (
+                <p className="px-1 text-[11px] text-ink-faint">
+                  The on-device calendar is hidden while a server calendar is your default and it is empty.
+                  It stays available as an offline fallback.
+                </p>
+              )}
             </div>
           </div>
 
@@ -649,6 +818,22 @@ export function CalendarsModal({ open, onClose }: CalendarsModalProps) {
           </div>
         </div>
       </div>
+      <ConfirmDialog
+        open={confirmRemove !== null}
+        title={`Remove "${confirmRemove?.name ?? ""}"?`}
+        message={
+          confirmRemove?.source_type === "caldav"
+            ? "This removes the calendar from this app only; your server keeps its data. Any changes that have not been uploaded yet will be lost."
+            : "The subscription and its cached events are removed from this app."
+        }
+        confirmLabel="Remove"
+        onCancel={() => setConfirmRemove(null)}
+        onConfirm={async () => {
+          const c = confirmRemove;
+          setConfirmRemove(null);
+          if (c) await deleteCalendar(c.id);
+        }}
+      />
     </div>
   );
 }

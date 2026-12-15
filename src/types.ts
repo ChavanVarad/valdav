@@ -40,6 +40,8 @@ export interface CaldavSyncResult {
   pushed_count: number;
   pulled_count: number;
   deleted_count: number;
+  skipped_count: number;
+  skipped_kinds: ComponentKind[];
 }
 
 export interface CalItem {

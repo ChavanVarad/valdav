@@ -1,6 +1,6 @@
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::ical::serialize_component;
@@ -151,6 +151,14 @@ impl Database {
                     last_error TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
+                );
+
+                -- Server resources to DELETE on next sync (items moved to another calendar)
+                CREATE TABLE IF NOT EXISTS pending_remote_deletes (
+                    calendar_id TEXT NOT NULL,
+                    href TEXT NOT NULL,
+                    etag TEXT,
+                    PRIMARY KEY (calendar_id, href)
                 );
 
                 -- Local overlay table for VEVENT checkboxes (survives Google Calendar & CalDAV re-syncs!)
@@ -375,6 +383,12 @@ impl Database {
         self.conn
             .execute("DELETE FROM calendars WHERE id = ?1", params![calendar_id])
             .map_err(|e| e.to_string())?;
+        self.conn
+            .execute(
+                "DELETE FROM pending_remote_deletes WHERE calendar_id = ?1",
+                params![calendar_id],
+            )
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -461,20 +475,41 @@ impl Database {
         Ok(item)
     }
 
-    /// Applies a CalDAV sync result. A series (master + overrides) is always
-    /// replaced as a unit, so overrides deleted on the server disappear locally.
+    /// Applies a CalDAV sync result. A series (master + overrides) is replaced as a
+    /// unit. Series edited locally while the network round-trip was in flight
+    /// (their `updated_at` no longer matches `snapshot`) are left untouched so
+    /// the newer local edit wins and is uploaded on the next sync.
     pub fn apply_caldav_sync(
         &mut self,
         calendar_id: &str,
         synced_items: Vec<CalItem>,
         removed_uids: Vec<String>,
+        snapshot: &HashMap<String, String>,
     ) -> Result<(), String> {
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
-        let mut replace_uids: HashSet<String> = removed_uids.into_iter().collect();
+
+        let mut touched: HashSet<String> = removed_uids.into_iter().collect();
         for item in &synced_items {
-            replace_uids.insert(item.uid.clone());
+            touched.insert(item.uid.clone());
         }
-        for uid in &replace_uids {
+
+        let mut skip: HashSet<String> = HashSet::new();
+        for uid in &touched {
+            let current: Option<String> = tx
+                .query_row(
+                    "SELECT MAX(updated_at) FROM items WHERE uid = ?1 AND calendar_id = ?2",
+                    params![uid, calendar_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+                .flatten();
+            if current.as_deref() != snapshot.get(uid).map(|s| s.as_str()) {
+                skip.insert(uid.clone());
+            }
+        }
+
+        for uid in touched.iter().filter(|u| !skip.contains(*u)) {
             tx.execute(
                 "DELETE FROM items WHERE uid = ?1 AND calendar_id = ?2",
                 params![uid, calendar_id],
@@ -482,11 +517,110 @@ impl Database {
             .map_err(|e| e.to_string())?;
         }
         for mut item in synced_items {
+            if skip.contains(&item.uid) {
+                continue;
+            }
             item.calendar_id = calendar_id.to_string();
             item.sync_status = "synced".to_string();
             write_item(&tx, &item)?;
         }
         tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_pending_deletes(
+        &self,
+        calendar_id: &str,
+    ) -> Result<Vec<(String, Option<String>)>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT href, etag FROM pending_remote_deletes WHERE calendar_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![calendar_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn clear_pending_deletes(&self, calendar_id: &str, hrefs: &[String]) -> Result<(), String> {
+        for href in hrefs {
+            self.conn
+                .execute(
+                    "DELETE FROM pending_remote_deletes WHERE calendar_id = ?1 AND href = ?2",
+                    params![calendar_id, href],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Moves a whole series (master + overrides) to another calendar. If it was
+    /// already on a CalDAV server, the old server copy is queued for deletion
+    /// and the item is re-created in the target calendar on the next sync.
+    pub fn move_item(&self, uid: &str, target_calendar_id: &str) -> Result<(), String> {
+        let rows: Vec<(String, String, String, Option<String>, Option<String>)> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT calendar_id, kind, sync_status, href, etag FROM items WHERE uid = ?1")
+                .map_err(|e| e.to_string())?;
+            let it = stmt
+                .query_map(params![uid], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .map_err(|e| e.to_string())?;
+            it.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+        let first = rows.first().ok_or_else(|| "Item not found.".to_string())?;
+        let source_id = first.0.clone();
+        let kind = first.1.clone();
+        if source_id == target_calendar_id {
+            return Ok(());
+        }
+        if rows.iter().any(|r| r.2 == "deleted") {
+            return Err("This item is being deleted and cannot be moved.".to_string());
+        }
+
+        let source = self
+            .get_calendar(&source_id)?
+            .ok_or_else(|| "Source calendar not found.".to_string())?;
+        let target = self
+            .get_calendar(target_calendar_id)?
+            .ok_or_else(|| "Target calendar not found.".to_string())?;
+        if source.read_only {
+            return Err(format!("\"{}\" is read-only, so items cannot be moved out of it.", source.name));
+        }
+        if target.read_only {
+            return Err(format!("\"{}\" is read-only, so items cannot be moved into it.", target.name));
+        }
+        if !target.supported_components.is_empty()
+            && !target.supported_components.iter().any(|c| c == &kind)
+        {
+            return Err(format!("\"{}\" does not accept {} items.", target.name, kind));
+        }
+
+        if source.source_type == "caldav" {
+            if let Some((_, _, _, Some(href), etag)) = rows
+                .iter()
+                .find(|r| r.3.is_some() && (r.2 == "synced" || r.2 == "dirty"))
+            {
+                self.conn
+                    .execute(
+                        "INSERT OR REPLACE INTO pending_remote_deletes (calendar_id, href, etag) VALUES (?1, ?2, ?3)",
+                        params![source_id, href, etag],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+
+        let now = Utc::now().to_rfc3339();
+        self.conn
+            .execute(
+                "UPDATE items SET calendar_id = ?2, href = NULL, etag = NULL,
+                        sync_status = 'local', updated_at = ?3
+                 WHERE uid = ?1",
+                params![uid, target_calendar_id, now],
+            )
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 

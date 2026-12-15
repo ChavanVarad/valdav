@@ -363,11 +363,46 @@ export interface BrowserCaldavSyncOutcome {
   deletedCount: number;
   syncedItems: CalItem[];
   removedUids: string[];
+  deletedPending: string[];
+  skippedCount: number;
+  skippedKinds: ComponentKind[];
+}
+
+export interface PendingDelete {
+  calendar_id: string;
+  href: string;
+  etag: string | null;
+}
+
+/** Renames a calendar on the server (PROPPATCH DAV:displayname). */
+export async function renameCaldavBrowser(calendar: Calendar, name: string): Promise<void> {
+  if (!calendar.feed_url || !calendar.caldav_username || !calendar.caldav_password) {
+    throw new Error("CalDAV calendar is missing URL, username, or password.");
+  }
+  const url = calendar.feed_url.endsWith("/") ? calendar.feed_url : `${calendar.feed_url}/`;
+  const esc = name.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const res = await caldavRequestFollow(
+    url,
+    "PROPPATCH",
+    calendar.caldav_username,
+    calendar.caldav_password,
+    { Depth: "0", "Content-Type": "application/xml; charset=utf-8" },
+    `<?xml version="1.0" encoding="utf-8"?><d:propertyupdate xmlns:d="DAV:"><d:set><d:prop><d:displayname>${esc}</d:displayname></d:prop></d:set></d:propertyupdate>`
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(describeHttpError(res.status, "PROPPATCH", res.finalUrl, res.text));
+  }
+  if (/HTTP\/1\.1 [45]\d\d/.test(res.text)) {
+    throw new Error(
+      `The server refused to rename this calendar.\nWhat to check: you may not have permission to change it (for example a calendar shared read-only).\nRequest: PROPPATCH ${res.finalUrl} → HTTP ${res.status}`
+    );
+  }
 }
 
 export async function syncCaldavCalendarBrowser(
   calendar: Calendar,
-  allItemsForCalendar: CalItem[]
+  allItemsForCalendar: CalItem[],
+  pendingDeletes: PendingDelete[] = []
 ): Promise<BrowserCaldavSyncOutcome> {
   if (!calendar.feed_url || !calendar.caldav_username || !calendar.caldav_password) {
     throw new Error("CalDAV calendar is missing URL, username, or password.");
@@ -391,6 +426,27 @@ export async function syncCaldavCalendarBrowser(
     g.push(item);
     groups.set(item.uid, g);
   }
+
+  // 0. Delete server copies of items that were moved to another calendar.
+  //    Runs first so a move back to this calendar re-creates the resource.
+  const deletedPending: string[] = [];
+  for (const p of pendingDeletes) {
+    const url = resolveHref(collectionUrl, p.href);
+    const h: Record<string, string> = {};
+    if (p.etag) h["If-Match"] = `"${p.etag}"`;
+    let res = await caldavRequest(url, "DELETE", username, password, h);
+    if (res.status === 412) res = await caldavRequest(url, "DELETE", username, password);
+    if ((res.status >= 200 && res.status < 300) || res.status === 404 || res.status === 410) {
+      deletedPending.push(p.href);
+    } else {
+      throw new Error(
+        `Could not remove the old server copy of a moved item.\n${describeHttpError(res.status, "DELETE", url, res.text)}`
+      );
+    }
+  }
+
+  let skippedCount = 0;
+  const skippedKinds: ComponentKind[] = [];
 
   // 1. Push deletions (tombstones)
   for (const [uid, rows] of groups) {
@@ -420,6 +476,8 @@ export async function syncCaldavCalendarBrowser(
       calendar.supported_components.length > 0 &&
       !calendar.supported_components.includes(master.kind)
     ) {
+      skippedCount++;
+      if (!skippedKinds.includes(master.kind)) skippedKinds.push(master.kind);
       continue;
     }
 
@@ -509,5 +567,8 @@ export async function syncCaldavCalendarBrowser(
     deletedCount,
     syncedItems,
     removedUids: Array.from(removedUids),
+    deletedPending,
+    skippedCount,
+    skippedKinds,
   };
 }

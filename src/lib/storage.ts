@@ -9,10 +9,13 @@ import type {
   SyncFeedResult,
 } from "../types";
 import { DEFAULT_CALENDAR_ID, eventCheckKey } from "./dates";
+import { errorText } from "./errors";
 import { parseIcs, serializeItemToComponent, serializeItemsToIcs } from "./ical";
 import {
   discoverCaldavCalendarsBrowser,
+  renameCaldavBrowser,
   syncCaldavCalendarBrowser,
+  type PendingDelete,
 } from "./caldav";
 
 export function isTauriRuntime(): boolean {
@@ -40,6 +43,8 @@ export interface StorageBackend {
     password: string
   ): Promise<DiscoveredCaldavCalendar[]>;
   syncCaldav(calendarId: string): Promise<CaldavSyncResult>;
+  moveItem(uid: string, targetCalendarId: string): Promise<void>;
+  renameCaldavCalendar(calendarId: string, name: string): Promise<void>;
   importIcs(icsText: string, calendarId?: string): Promise<number>;
   exportIcs(calendarId?: string): Promise<string>;
 }
@@ -112,6 +117,14 @@ class TauriStorageBackend implements StorageBackend {
     return invoke<CaldavSyncResult>("sync_caldav", { calendarId });
   }
 
+  moveItem(uid: string, targetCalendarId: string): Promise<void> {
+    return invoke<void>("move_item", { uid, targetCalendarId });
+  }
+
+  renameCaldavCalendar(calendarId: string, name: string): Promise<void> {
+    return invoke<void>("rename_caldav", { calendarId, name });
+  }
+
   importIcs(icsText: string, calendarId = DEFAULT_CALENDAR_ID): Promise<number> {
     return invoke<number>("import_ics", { icsText, calendarId });
   }
@@ -127,6 +140,7 @@ class TauriStorageBackend implements StorageBackend {
 const LS_CALENDARS = "valdav:v1:calendars";
 const LS_ITEMS = "valdav:v1:items";
 const LS_CHECKS = "valdav:v1:event_checks";
+const LS_PENDING = "valdav:v1:pending_deletes";
 
 function makeDefaultPersonalCalendar(): Calendar {
   const now = new Date().toISOString();
@@ -204,6 +218,10 @@ class BrowserStorageBackend implements StorageBackend {
       (i) => i.calendar_id !== calendarId
     );
     this.writeJson(LS_ITEMS, items);
+    this.writeJson(
+      LS_PENDING,
+      this.readJson<PendingDelete[]>(LS_PENDING, []).filter((p) => p.calendar_id !== calendarId)
+    );
   }
 
   async listItems(): Promise<CalItem[]> {
@@ -362,34 +380,64 @@ class BrowserStorageBackend implements StorageBackend {
       throw new Error("Calendar is not a CalDAV calendar.");
     }
 
-    const allItems = this.readJson<CalItem[]>(LS_ITEMS, []);
-    const calItems = allItems.filter((i) => i.calendar_id === calendarId);
+    const startItems = this.readJson<CalItem[]>(LS_ITEMS, []);
+    const calItems = startItems.filter((i) => i.calendar_id === calendarId);
+    const pending = this.readJson<PendingDelete[]>(LS_PENDING, []).filter(
+      (p) => p.calendar_id === calendarId
+    );
+
+    // Last-modified time per series, to detect edits made during the network round-trip
+    const snapshot = new Map<string, string>();
+    for (const i of calItems) {
+      if ((snapshot.get(i.uid) ?? "") < i.updated_at) snapshot.set(i.uid, i.updated_at);
+    }
+    const maxUpdated = (items: CalItem[], uid: string) =>
+      items
+        .filter((i) => i.uid === uid && i.calendar_id === calendarId)
+        .reduce<string | undefined>((m, i) => (m === undefined || i.updated_at > m ? i.updated_at : m), undefined);
 
     try {
-      const outcome = await syncCaldavCalendarBrowser(cal, calItems);
+      const outcome = await syncCaldavCalendarBrowser(cal, calItems, pending);
       const removedSet = new Set(outcome.removedUids);
-      const otherItems = allItems.filter((i) => i.calendar_id !== calendarId);
 
-      // Keep any local unsynced items that weren't pushed (e.g. unsupported component),
-      // replace synced items with server truth
+      // Re-read: other calendars/items may have changed while we were online
+      const current = this.readJson<CalItem[]>(LS_ITEMS, []);
+      const touched = new Set<string>([...removedSet, ...outcome.syncedItems.map((i) => i.uid)]);
+      const skip = new Set<string>();
+      for (const uid of touched) {
+        if (maxUpdated(current, uid) !== snapshot.get(uid)) skip.add(uid);
+      }
+
       const syncedUids = new Set(outcome.syncedItems.map((i) => i.uid));
-      const survivingLocal = calItems.filter(
-        (i) =>
-          !removedSet.has(i.uid) &&
-          !syncedUids.has(i.uid) &&
-          i.sync_status !== "deleted"
-      );
+      const next = current.filter((i) => {
+        if (i.calendar_id !== calendarId) return true;
+        if (skip.has(i.uid)) return true; // newer local edit wins
+        if (removedSet.has(i.uid) || syncedUids.has(i.uid)) return false;
+        return i.sync_status !== "deleted";
+      });
+      for (const i of outcome.syncedItems) if (!skip.has(i.uid)) next.push(i);
+      this.writeJson(LS_ITEMS, next);
 
-      this.writeJson(LS_ITEMS, [
-        ...otherItems,
-        ...survivingLocal,
-        ...outcome.syncedItems,
-      ]);
+      if (outcome.deletedPending.length) {
+        const done = new Set(outcome.deletedPending);
+        this.writeJson(
+          LS_PENDING,
+          this.readJson<PendingDelete[]>(LS_PENDING, []).filter(
+            (p) => !(p.calendar_id === calendarId && done.has(p.href))
+          )
+        );
+      }
 
+      // Re-read the calendar so a rename made during the sync is kept
+      const fresh = (await this.listCalendars()).find((c) => c.id === calendarId) ?? cal;
+      const warning =
+        outcome.skippedCount > 0
+          ? `Not uploaded: ${outcome.skippedCount} item(s) of type ${outcome.skippedKinds.join(", ")} because this calendar does not accept them. Move them to another calendar.`
+          : null;
       const updatedCal = await this.upsertCalendar({
-        ...cal,
+        ...fresh,
         last_synced_at: new Date().toISOString(),
-        last_error: null,
+        last_error: warning,
       });
 
       return {
@@ -397,12 +445,63 @@ class BrowserStorageBackend implements StorageBackend {
         pushed_count: outcome.pushedCount,
         pulled_count: outcome.pulledCount,
         deleted_count: outcome.deletedCount,
+        skipped_count: outcome.skippedCount,
+        skipped_kinds: outcome.skippedKinds,
       };
     } catch (err) {
-      const message = err instanceof Error ? err.message : "CalDAV sync failed";
-      await this.upsertCalendar({ ...cal, last_error: message });
+      const message = errorText(err, "CalDAV sync failed");
+      const fresh = (await this.listCalendars()).find((c) => c.id === calendarId) ?? cal;
+      await this.upsertCalendar({ ...fresh, last_error: message });
       throw err;
     }
+  }
+
+  async moveItem(uid: string, targetCalendarId: string): Promise<void> {
+    const items = this.readJson<CalItem[]>(LS_ITEMS, []);
+    const rows = items.filter((i) => i.uid === uid);
+    if (rows.length === 0) throw new Error("Item not found.");
+    const sourceId = rows[0].calendar_id;
+    if (sourceId === targetCalendarId) return;
+    if (rows.some((r) => r.sync_status === "deleted")) {
+      throw new Error("This item is being deleted and cannot be moved.");
+    }
+    const cals = await this.listCalendars();
+    const source = cals.find((c) => c.id === sourceId);
+    const target = cals.find((c) => c.id === targetCalendarId);
+    if (!source || !target) throw new Error("Calendar not found.");
+    if (source.read_only) throw new Error(`"${source.name}" is read-only, so items cannot be moved out of it.`);
+    if (target.read_only) throw new Error(`"${target.name}" is read-only, so items cannot be moved into it.`);
+    const kind = rows[0].kind;
+    if (target.supported_components.length > 0 && !target.supported_components.includes(kind)) {
+      throw new Error(`"${target.name}" does not accept ${kind} items.`);
+    }
+
+    if (source.source_type === "caldav") {
+      const ref = rows.find((r) => r.href && (r.sync_status === "synced" || r.sync_status === "dirty"));
+      if (ref?.href) {
+        const pending = this.readJson<PendingDelete[]>(LS_PENDING, []).filter(
+          (p) => !(p.calendar_id === sourceId && p.href === ref.href)
+        );
+        pending.push({ calendar_id: sourceId, href: ref.href, etag: ref.etag });
+        this.writeJson(LS_PENDING, pending);
+      }
+    }
+
+    const now = new Date().toISOString();
+    this.writeJson(
+      LS_ITEMS,
+      items.map((i) =>
+        i.uid === uid
+          ? { ...i, calendar_id: targetCalendarId, href: null, etag: null, sync_status: "local" as const, updated_at: now }
+          : i
+      )
+    );
+  }
+
+  async renameCaldavCalendar(calendarId: string, name: string): Promise<void> {
+    const cal = (await this.listCalendars()).find((c) => c.id === calendarId);
+    if (!cal) throw new Error("Calendar not found.");
+    await renameCaldavBrowser(cal, name);
   }
 
   async importIcs(icsText: string, calendarId = DEFAULT_CALENDAR_ID): Promise<number> {

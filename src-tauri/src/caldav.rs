@@ -402,7 +402,7 @@ async fn dav_send(
     username: &str,
     password: &str,
     depth: &str,
-    body: &'static str,
+    body: String,
 ) -> Result<DavResponse, String> {
     let mut current = url.to_string();
     for _ in 0..6 {
@@ -411,7 +411,7 @@ async fn dav_send(
             .basic_auth(username, Some(password))
             .header("Depth", depth)
             .header("Content-Type", "application/xml; charset=utf-8")
-            .body(body)
+            .body(body.clone())
             .send()
             .await
             .map_err(|e| {
@@ -488,7 +488,7 @@ pub async fn discover_caldav_calendars(
     let home_url = resolve_nextcloud_home_url(server_url, username);
     let propfind = Method::from_bytes(b"PROPFIND").map_err(|e| e.to_string())?;
 
-    let res = dav_send(&client, &propfind, &home_url, username, password, "1", DISCOVER_PROPFIND_XML).await?;
+    let res = dav_send(&client, &propfind, &home_url, username, password, "1", DISCOVER_PROPFIND_XML.to_string()).await?;
 
     if !(200..300).contains(&res.status) {
         let (problem, hint) = status_problem(res.status);
@@ -511,7 +511,7 @@ pub async fn discover_caldav_calendars(
     }
 
     // Fallback: user may have pasted a single calendar collection URL directly
-    let single = dav_send(&client, &propfind, &res.final_url, username, password, "0", DISCOVER_PROPFIND_XML).await?;
+    let single = dav_send(&client, &propfind, &res.final_url, username, password, "0", DISCOVER_PROPFIND_XML.to_string()).await?;
     if (200..300).contains(&single.status) {
         let found0 = parse_calendars_xml(&single.body, &single.final_url);
         if !found0.is_empty() {
@@ -535,7 +535,61 @@ pub async fn discover_caldav_calendars(
     ))
 }
 
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Renames a calendar on the server (PROPPATCH DAV:displayname).
+pub async fn rename_caldav_calendar(calendar: &Calendar, new_name: &str) -> Result<(), String> {
+    let url = calendar
+        .feed_url
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "CalDAV calendar is missing URL.".to_string())?;
+    let username = calendar.caldav_username.as_deref().unwrap_or("");
+    let password = calendar.caldav_password.as_deref().unwrap_or("");
+    let mut url = url.trim().to_string();
+    if !url.ends_with('/') {
+        url.push('/');
+    }
+
+    let client = reqwest::Client::builder()
+        .user_agent("Valdav/0.1 (CalDAV)")
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let method = Method::from_bytes(b"PROPPATCH").map_err(|e| e.to_string())?;
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><d:propertyupdate xmlns:d=\"DAV:\"><d:set><d:prop><d:displayname>{}</d:displayname></d:prop></d:set></d:propertyupdate>",
+        xml_escape(new_name)
+    );
+    let res = dav_send(&client, &method, &url, username, password, "0", body).await?;
+    if !(200..300).contains(&res.status) {
+        let (problem, hint) = status_problem(res.status);
+        return Err(dav_error(&problem, &hint, "PROPPATCH", &res.final_url, Some(res.status), &res.body));
+    }
+    if res.body.contains("HTTP/1.1 4") || res.body.contains("HTTP/1.1 5") {
+        return Err(dav_error(
+            "The server refused to rename this calendar.",
+            "You may not have permission to change it (for example a calendar shared with you read-only).",
+            "PROPPATCH",
+            &res.final_url,
+            Some(res.status),
+            &res.body,
+        ));
+    }
+    Ok(())
+}
+
 pub struct CaldavSyncOutcome {
+    pub skipped_count: usize,
+    pub skipped_kinds: Vec<String>,
+    pub deleted_pending: Vec<String>,
     pub pushed_count: usize,
     pub pulled_count: usize,
     pub deleted_count: usize,
@@ -546,6 +600,7 @@ pub struct CaldavSyncOutcome {
 pub async fn sync_caldav_calendar(
     calendar: &Calendar,
     local_items: Vec<CalItem>,
+    pending_deletes: Vec<(String, Option<String>)>,
 ) -> Result<CaldavSyncOutcome, String> {
     let raw_url = calendar
         .feed_url
@@ -583,6 +638,44 @@ pub async fn sync_caldav_calendar(
     for item in &local_items {
         groups.entry(item.uid.clone()).or_default().push(item.clone());
     }
+
+    // 0. Delete server copies of items that were moved to another calendar.
+    //    Runs first so a move back to this calendar re-creates the resource.
+    let mut deleted_pending: Vec<String> = Vec::new();
+    for (href, etag) in &pending_deletes {
+        let url = resolve_href(&collection_url, href);
+        let mut req = client.delete(&url).basic_auth(username, Some(password));
+        if let Some(e) = etag {
+            req = req.header("If-Match", format!("\"{e}\""));
+        }
+        let mut resp = req.send().await.map_err(|e| net_err(&e, "DELETE", &url))?;
+        if resp.status().as_u16() == 412 {
+            resp = client
+                .delete(&url)
+                .basic_auth(username, Some(password))
+                .send()
+                .await
+                .map_err(|e| net_err(&e, "DELETE", &url))?;
+        }
+        let st = resp.status().as_u16();
+        if resp.status().is_success() || st == 404 || st == 410 {
+            deleted_pending.push(href.clone());
+        } else {
+            let body = resp.text().await.unwrap_or_default();
+            let (problem, hint) = status_problem(st);
+            return Err(dav_error(
+                &format!("Could not remove the old server copy of a moved item. {problem}"),
+                &hint,
+                "DELETE",
+                &url,
+                Some(st),
+                &body,
+            ));
+        }
+    }
+
+    let mut skipped_count = 0usize;
+    let mut skipped_kinds: Vec<String> = Vec::new();
 
     // 1. Push deletions (tombstones)
     for (uid, rows) in &groups {
@@ -627,6 +720,10 @@ pub async fn sync_caldav_calendar(
         if !calendar.supported_components.is_empty()
             && !calendar.supported_components.iter().any(|c| c == &master.kind)
         {
+            skipped_count += 1;
+            if !skipped_kinds.contains(&master.kind) {
+                skipped_kinds.push(master.kind.clone());
+            }
             continue;
         }
 
@@ -755,6 +852,9 @@ pub async fn sync_caldav_calendar(
     }
 
     Ok(CaldavSyncOutcome {
+        skipped_count,
+        skipped_kinds,
+        deleted_pending,
         pushed_count,
         pulled_count,
         deleted_count,

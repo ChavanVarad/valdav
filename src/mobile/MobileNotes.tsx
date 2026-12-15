@@ -4,7 +4,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Eye,
+  FolderInput,
   List,
+  MoreVertical,
   PenLine,
   Plus,
   Search,
@@ -21,6 +23,8 @@ import {
 import { useValdav } from "../store/useValdavStore";
 import { LiveMarkdownEditor } from "../components/LiveMarkdownEditor";
 import { MarkdownPreview } from "../components/MarkdownPreview";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { MoveDialog } from "../components/MoveDialog";
 import { IconBtn, Sheet, SheetItem } from "./ui";
 
 interface Props {
@@ -34,6 +38,9 @@ export function MobileNotes({ activeDateKey, activeJournalUid, onSelectJournal }
     useValdav();
 
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
   const [reading, setReading] = useState(false);
   const [search, setSearch] = useState("");
   const [saveState, setSaveState] = useState<"saved" | "saving" | "draft">("saved");
@@ -166,12 +173,27 @@ export function MobileNotes({ activeDateKey, activeJournalUid, onSelectJournal }
     onSelectJournal(activeDateKey, saved.uid);
   };
 
+  // The day's default journal can't be removed (every day has one), so it is
+  // cleared instead; any other note is deleted.
   const removeCurrent = async () => {
+    setConfirmOpen(false);
     if (journal._virtual) return;
     pending.current = null;
     if (timer.current) window.clearTimeout(timer.current);
+    if (journal.is_daily_default) {
+      const day = journal.journal_date || activeDateKey;
+      setTitleDraft(formatHumanDate(day));
+      setBodyDraft("");
+      await saveItem({
+        ...journal,
+        summary: formatHumanDate(day),
+        description: "",
+        status: "DRAFT",
+      });
+      setSaveState("saved");
+      return;
+    }
     await deleteItem(journal.uid);
-    setSheetOpen(false);
     onSelectJournal(activeDateKey, dailyJournalUid(activeDateKey));
   };
 
@@ -218,6 +240,9 @@ export function MobileNotes({ activeDateKey, activeJournalUid, onSelectJournal }
           active={reading}
         >
           {reading ? <PenLine className="h-6 w-6" /> : <Eye className="h-6 w-6" />}
+        </IconBtn>
+        <IconBtn label="More actions" onClick={() => setMenuOpen(true)}>
+          <MoreVertical className="h-6 w-6" />
         </IconBtn>
       </header>
 
@@ -319,17 +344,60 @@ export function MobileNotes({ activeDateKey, activeJournalUid, onSelectJournal }
           ))
         )}
 
+      </Sheet>
+      <Sheet open={menuOpen} onClose={() => setMenuOpen(false)} title="Note">
+        <SheetItem
+          icon={<Plus className="h-5 w-5 text-journal" />}
+          label="New note"
+          hint={`For ${formatShortDate(activeDateKey)}`}
+          onClick={() => {
+            setMenuOpen(false);
+            void newNote();
+          }}
+        />
         {!journal._virtual && (
-          <div className="mt-2 border-t border-border pt-2">
+          <>
+            <SheetItem
+              icon={<FolderInput className="h-5 w-5 text-ink-muted" />}
+              label="Move to calendar"
+              hint="Choose where this note is stored and synced"
+              onClick={() => {
+                setMenuOpen(false);
+                setMoveOpen(true);
+              }}
+            />
             <SheetItem
               danger
               icon={<Trash2 className="h-5 w-5" />}
-              label="Delete this note"
-              onClick={removeCurrent}
+              label={journal.is_daily_default ? "Clear this journal" : "Delete this note"}
+              hint={journal.is_daily_default ? "Erase the text; the day keeps its journal" : "Remove it permanently"}
+              onClick={() => {
+                setMenuOpen(false);
+                setConfirmOpen(true);
+              }}
             />
-          </div>
+          </>
+        )}
+        {journal._virtual && (
+          <p className="px-3 py-3 text-sm text-ink-muted">
+            This day's journal is saved as soon as you start writing; then you can move or clear it here.
+          </p>
         )}
       </Sheet>
+
+      <ConfirmDialog
+        open={confirmOpen}
+        title={journal.is_daily_default ? "Clear this journal?" : "Delete this note?"}
+        message={
+          journal.is_daily_default
+            ? "The text will be erased. Every day always has a journal, so it stays available to write in again."
+            : `"${journal.summary}" will be deleted. This cannot be undone.`
+        }
+        confirmLabel={journal.is_daily_default ? "Clear" : "Delete"}
+        onCancel={() => setConfirmOpen(false)}
+        onConfirm={removeCurrent}
+      />
+      <MoveDialog open={moveOpen} item={journal} onClose={() => setMoveOpen(false)} />
     </div>
   );
 }

@@ -7,7 +7,8 @@ use chrono::Utc;
 use std::sync::Mutex;
 use tauri::{Manager, State};
 
-use crate::caldav::{discover_caldav_calendars, sync_caldav_calendar};
+use crate::caldav::{discover_caldav_calendars, rename_caldav_calendar, sync_caldav_calendar};
+use std::collections::HashMap;
 use crate::db::Database;
 use crate::ical::{parse_ics, serialize_items_to_ics};
 use crate::models::{
@@ -167,22 +168,44 @@ async fn sync_caldav(
     state: State<'_, AppState>,
     calendar_id: String,
 ) -> Result<CaldavSyncResult, String> {
-    let (cal, local_items) = {
+    let (cal, local_items, pending) = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         let cal = db
             .get_calendar(&calendar_id)?
             .ok_or_else(|| format!("Calendar not found: {calendar_id}"))?;
         let items = db.list_all_items_for_calendar(&calendar_id)?;
-        (cal, items)
+        let pending = db.list_pending_deletes(&calendar_id)?;
+        (cal, items, pending)
     };
 
-    match sync_caldav_calendar(&cal, local_items).await {
+    // Remember each series' last-modified time so edits made while the
+    // network round-trip is in flight are not overwritten.
+    let mut snapshot: HashMap<String, String> = HashMap::new();
+    for it in &local_items {
+        let e = snapshot.entry(it.uid.clone()).or_default();
+        if it.updated_at > *e {
+            *e = it.updated_at.clone();
+        }
+    }
+
+    match sync_caldav_calendar(&cal, local_items, pending).await {
         Ok(outcome) => {
             let mut db = state.db.lock().map_err(|e| e.to_string())?;
-            db.apply_caldav_sync(&calendar_id, outcome.synced_items, outcome.removed_uids)?;
-            let mut updated_cal = cal;
+            db.apply_caldav_sync(&calendar_id, outcome.synced_items, outcome.removed_uids, &snapshot)?;
+            db.clear_pending_deletes(&calendar_id, &outcome.deleted_pending)?;
+
+            // Re-read so a rename made during the sync is not overwritten
+            let mut updated_cal = db.get_calendar(&calendar_id)?.unwrap_or(cal);
             updated_cal.last_synced_at = Some(Utc::now().to_rfc3339());
-            updated_cal.last_error = None;
+            updated_cal.last_error = if outcome.skipped_count > 0 {
+                Some(format!(
+                    "Not uploaded: {} item(s) of type {} because this calendar does not accept them. Move them to another calendar.",
+                    outcome.skipped_count,
+                    outcome.skipped_kinds.join(", ")
+                ))
+            } else {
+                None
+            };
             let saved_cal = db.upsert_calendar(updated_cal)?;
 
             Ok(CaldavSyncResult {
@@ -190,17 +213,44 @@ async fn sync_caldav(
                 pushed_count: outcome.pushed_count,
                 pulled_count: outcome.pulled_count,
                 deleted_count: outcome.deleted_count,
+                skipped_count: outcome.skipped_count,
+                skipped_kinds: outcome.skipped_kinds,
             })
         }
         Err(err_msg) => {
             if let Ok(db) = state.db.lock() {
-                let mut failed = cal;
-                failed.last_error = Some(err_msg.clone());
-                let _ = db.upsert_calendar(failed);
+                if let Ok(Some(mut failed)) = db.get_calendar(&calendar_id) {
+                    failed.last_error = Some(err_msg.clone());
+                    let _ = db.upsert_calendar(failed);
+                }
             }
             Err(err_msg)
         }
     }
+}
+
+#[tauri::command]
+fn move_item(
+    state: State<AppState>,
+    uid: String,
+    target_calendar_id: String,
+) -> Result<(), String> {
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    db.move_item(&uid, &target_calendar_id)
+}
+
+#[tauri::command]
+async fn rename_caldav(
+    state: State<'_, AppState>,
+    calendar_id: String,
+    name: String,
+) -> Result<(), String> {
+    let cal = {
+        let db = state.db.lock().map_err(|e| e.to_string())?;
+        db.get_calendar(&calendar_id)?
+            .ok_or_else(|| format!("Calendar not found: {calendar_id}"))?
+    };
+    rename_caldav_calendar(&cal, &name).await
 }
 
 #[tauri::command]
@@ -252,6 +302,8 @@ pub fn run() {
             sync_ics_feed,
             discover_caldav,
             sync_caldav,
+            move_item,
+            rename_caldav,
             import_ics,
             export_ics,
         ])

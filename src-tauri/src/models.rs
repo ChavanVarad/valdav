@@ -93,4 +93,8 @@ pub struct CaldavSyncResult {
     pub pushed_count: usize,
     pub pulled_count: usize,
     pub deleted_count: usize,
+    #[serde(default)]
+    pub skipped_count: usize,
+    #[serde(default)]
+    pub skipped_kinds: Vec<String>,
 }

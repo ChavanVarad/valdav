@@ -11,6 +11,7 @@ import {
   Plus,
   Search,
   Sparkles,
+  FolderInput,
   Trash2,
 } from "lucide-react";
 import type { CalItem } from "../types";
@@ -25,6 +26,8 @@ import {
 import { useValdav } from "../store/useValdavStore";
 import { LiveMarkdownEditor } from "../components/LiveMarkdownEditor";
 import { MarkdownPreview } from "../components/MarkdownPreview";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { MoveDialog } from "../components/MoveDialog";
 
 interface NotesViewProps {
   activeDateKey: string;
@@ -50,6 +53,8 @@ export function NotesView({
     getJournalsForDate,
   } = useValdav();
 
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [readingMode, setReadingMode] = useState(false);
   const [search, setSearch] = useState("");
@@ -181,8 +186,28 @@ export function NotesView({
     setReadingMode(false);
   };
 
+  // The day's default journal can't be removed (every day has one), so it is
+  // cleared instead; any other note is deleted.
   const handleDeleteCurrent = async () => {
+    setConfirmOpen(false);
     if (activeJournal._virtual) return;
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (activeJournal.is_daily_default) {
+      const day = activeJournal.journal_date || activeDateKey;
+      setTitleDraft(formatHumanDate(day));
+      setBodyDraft("");
+      await saveItem({
+        ...activeJournal,
+        summary: formatHumanDate(day),
+        description: "",
+        status: "DRAFT",
+      });
+      setSaveState("saved");
+      return;
+    }
     await deleteItem(activeJournal.uid);
     onSelectJournal(activeDateKey, dailyJournalUid(activeDateKey));
   };
@@ -429,14 +454,32 @@ export function NotesView({
             </button>
 
             {!activeJournal._virtual && (
-              <button
-                type="button"
-                onClick={handleDeleteCurrent}
-                title="Delete this journal entry"
-                className="rounded-lg p-1.5 text-ink-faint hover:bg-danger-soft hover:text-danger"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setMoveOpen(true)}
+                  title="Move this note to another calendar"
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-ink-muted hover:bg-surface-hover hover:text-ink"
+                >
+                  <FolderInput className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Move</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmOpen(true)}
+                  title={
+                    activeJournal.is_daily_default
+                      ? "Clear this day's journal"
+                      : "Delete this note"
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-danger hover:bg-danger-soft"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">
+                    {activeJournal.is_daily_default ? "Clear" : "Delete"}
+                  </span>
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -514,6 +557,19 @@ export function NotesView({
           </div>
         </div>
       </div>
+      <ConfirmDialog
+        open={confirmOpen}
+        title={activeJournal.is_daily_default ? "Clear this day's journal?" : "Delete this note?"}
+        message={
+          activeJournal.is_daily_default
+            ? "The text of this day's journal will be erased. Every day always has a journal, so it stays available to write in again."
+            : `"${activeJournal.summary}" will be deleted. This cannot be undone.`
+        }
+        confirmLabel={activeJournal.is_daily_default ? "Clear" : "Delete"}
+        onCancel={() => setConfirmOpen(false)}
+        onConfirm={handleDeleteCurrent}
+      />
+      <MoveDialog open={moveOpen} item={activeJournal} onClose={() => setMoveOpen(false)} />
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { BookOpen, ChevronLeft, ChevronRight, RefreshCw, Settings } from "lucide-react";
+import { BookOpen, ChevronLeft, ChevronRight, RefreshCw, Settings, Trash2 } from "lucide-react";
 import type { CalItem, ComponentKind } from "../types";
 import {
   addDays,
@@ -13,6 +13,7 @@ import {
   todayKey,
 } from "../lib/dates";
 import { useValdav } from "../store/useValdavStore";
+import { ConfirmDialog } from "../components/ConfirmDialog";
 import {
   AddItemSheet,
   Empty,
@@ -48,10 +49,12 @@ export function MobileAgenda({
     toggleEventCheck,
     getJournalsForDate,
     syncAllFeeds,
+    deleteItem,
   } = useValdav();
 
   const [dateKey, setDateKey] = useState(() => todayKey());
   const [addOpen, setAddOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<CalItem | null>(null);
   const today = todayKey(now);
   const isToday = dateKey === today;
 
@@ -237,6 +240,11 @@ export function MobileAgenda({
                   title={j.summary}
                   meta={j.description.trim().split("\n")[0] || "Empty note"}
                   onClick={() => onOpenJournal(j)}
+                  trailing={
+                    <IconBtn label={`Delete ${j.summary}`} onClick={() => setDeleteTarget(j)}>
+                      <Trash2 className="h-5 w-5" />
+                    </IconBtn>
+                  }
                 />
               ))}
             </Group>
@@ -244,6 +252,18 @@ export function MobileAgenda({
         )}
       </div>
 
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title="Delete this note?"
+        message={`"${deleteTarget?.summary ?? ""}" will be deleted. This cannot be undone.`}
+        confirmLabel="Delete"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={async () => {
+          const t = deleteTarget;
+          setDeleteTarget(null);
+          if (t) await deleteItem(t.uid);
+        }}
+      />
       <Fab label="Add" onClick={() => setAddOpen(true)} />
       <AddItemSheet
         open={addOpen}
